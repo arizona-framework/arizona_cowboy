@@ -17,6 +17,9 @@ against this package from arizona's test profile.
 -export([dev_crash_renders_the_configured_page/1]).
 -export([dev_crash_without_a_page_is_plain_text/1]).
 -export([prod_crash_is_plain_text/1]).
+-export([each_request_gets_its_own_id/1]).
+-export([a_rewrapped_request_keeps_its_id/1]).
+-export([a_transformed_response_mints_no_id/1]).
 
 all() ->
     [
@@ -26,7 +29,10 @@ all() ->
         error_page_is_threaded_only_when_set,
         dev_crash_renders_the_configured_page,
         dev_crash_without_a_page_is_plain_text,
-        prod_crash_is_plain_text
+        prod_crash_is_plain_text,
+        each_request_gets_its_own_id,
+        a_rewrapped_request_keeps_its_id,
+        a_transformed_response_mints_no_id
     ].
 
 init_per_suite(Config) ->
@@ -34,7 +40,12 @@ init_per_suite(Config) ->
     Port = pick_port(),
     {ok, _} = arizona_cowboy_server:start(smoke, #{
         transport_opts => [{port, Port}],
-        routes => [{get, ~"/hello", arizona_cowboy_smoke_controller, #{state => #{body => ~"hi"}}}]
+        routes => [
+            {get, ~"/hello", arizona_cowboy_smoke_controller, #{state => #{body => ~"hi"}}},
+            {get, ~"/id", arizona_cowboy_smoke_controller, #{state => request_id}},
+            {get, ~"/rewrapped_id", arizona_cowboy_smoke_controller, #{state => rewrapped_id}},
+            {asset, ~"/static", {dir, filename:dirname(code:which(?MODULE))}, #{}}
+        ]
     }),
     [{port, Port} | Config].
 
@@ -133,6 +144,40 @@ prod_crash_is_plain_text(Config) when is_list(Config) ->
     after
         ok = arizona_cowboy_server:stop(smoke_prod)
     end.
+
+%% Cowboy gives a request no ID, so the adapter mints one per request.
+each_request_gets_its_own_id(Config) when is_list(Config) ->
+    Ids = [request_id_of(Config) || _ <- lists:seq(1, 3)],
+    ?assertEqual(3, length(lists:usort(Ids))),
+    [?assertMatch({match, _}, re:run(Id, ~"^[0-9a-f]{16}$")) || Id <- Ids].
+
+%% A request wrapped again from the raw value one wrap returned (as a navigate's
+%% rebuild does) keeps that request's ID.
+a_rewrapped_request_keeps_its_id(Config) when is_list(Config) ->
+    {200, Body} = request(Config, ~"GET", ~"/rewrapped_id"),
+    [Id, Again] = binary:split(Body, ~" "),
+    ?assertMatch({match, _}, re:run(Id, ~"^[0-9a-f]{16}$")),
+    ?assertEqual(Id, Again).
+
+%% An asset never reaches Arizona: its response is only transformed, and the
+%% transform reads the client scheme off the raw request, so no `arizona_req`
+%% is built and no ID minted (a controller's request is, once).
+a_transformed_response_mints_no_id(Config) when is_list(Config) ->
+    MFA = {arizona_cowboy_req, new, 1},
+    1 = erlang:trace_pattern(MFA, true, [call_count]),
+    try
+        Asset = <<"/static/", (atom_to_binary(?MODULE))/binary, ".beam">>,
+        ?assertMatch({200, _}, request(Config, ~"GET", Asset)),
+        ?assertEqual({call_count, 0}, erlang:trace_info(MFA, call_count)),
+        ?assertMatch({200, <<"hi">>}, request(Config, ~"GET", ~"/hello")),
+        ?assertEqual({call_count, 1}, erlang:trace_info(MFA, call_count))
+    after
+        erlang:trace_pattern(MFA, false, [call_count])
+    end.
+
+request_id_of(Config) ->
+    {200, Id} = request(Config, ~"GET", ~"/id"),
+    Id.
 
 %% The build options a listener's routes were compiled with.
 build_opts(Name) ->
