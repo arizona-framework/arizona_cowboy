@@ -82,7 +82,8 @@ test-erl:
 # depends on this package, and a `_checkouts` link swaps in the local tree. The
 # smoke suite above only boots a listener; this is what verifies the adapter.
 ARIZONA_REPO ?= https://github.com/arizona-framework/arizona.git
-ARIZONA_REF ?= main
+# Temporarily the core branch this PR needs (arizona feat/request-id); back to `main` at landing.
+ARIZONA_REF ?= feat/request-id
 ARIZONA_DIR ?= $(CURDIR)/../.arizona_cowboy-conformance
 
 test-conformance:

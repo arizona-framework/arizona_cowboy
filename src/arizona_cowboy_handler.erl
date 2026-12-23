@@ -301,12 +301,14 @@ wrap_head(Entry, Req, Status, Headers) ->
     {Status1, Headers1, stream} = wrap(Entry, Req, {Status, Headers, stream}),
     {Status1, Headers1}.
 
+%% The client scheme is read off the raw request: wrapping it in an `arizona_req`
+%% would mint a request ID for every asset and 404 this transforms.
 wrap(#{transforms := Transforms}, Req, Response) ->
-    {Scheme, _ArzReq} = arizona_req:client_scheme(arizona_cowboy_req:new(Req)),
+    Headers = cowboy_req:headers(Req),
     Request = #{
         method => cowboy_req:method(Req),
-        headers => cowboy_req:headers(Req),
-        scheme => Scheme
+        headers => Headers,
+        scheme => arizona_req:client_scheme(arizona_cowboy_req:scheme(Req), Headers)
     },
     arizona_http_transforms:wrap(Transforms, Request, Response).
 

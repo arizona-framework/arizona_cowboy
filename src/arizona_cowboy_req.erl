@@ -30,6 +30,9 @@ arrived on, never looked up again.
 %% 64 empty pairs, skipped in one comparison.
 -define(AMP64, <<"&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&">>).
 
+%% Where the request's ID lives in the Cowboy request map.
+-define(REQUEST_ID, arizona_request_id).
+
 %% --------------------------------------------------------------------
 %% API function exports
 %% --------------------------------------------------------------------
@@ -56,13 +59,22 @@ arrived on, never looked up again.
 %% API Functions
 %% --------------------------------------------------------------------
 
--doc "Wraps a Cowboy request in an `arizona_req:request()`.".
+-doc """
+Wraps a Cowboy request in an `arizona_req:request()`.
+
+Cowboy gives a request no ID, so the first wrap mints one (16 lowercase hex
+characters from `crypto:strong_rand_bytes/1`, as roadrunner's) and keeps it in
+the raw request, where a navigate's rebuilt request (`resolve_route/3`) reads it
+back: one WebSocket session, one ID.
+""".
 -spec new(CowboyReq) -> arizona_req:request() when
     CowboyReq :: cowboy_req:req().
-new(CowboyReq) ->
+new(CowboyReq0) ->
+    #{?REQUEST_ID := Id} = CowboyReq = with_request_id(CowboyReq0),
     arizona_req:new(?MODULE, CowboyReq, #{
         method => cowboy_req:method(CowboyReq),
-        path => cowboy_req:path(CowboyReq)
+        path => cowboy_req:path(CowboyReq),
+        request_id => Id
     }).
 
 -doc """
@@ -202,6 +214,11 @@ resolve_route(_Path, _Qs, _CowboyReq) ->
 %% --------------------------------------------------------------------
 %% Internal functions
 %% --------------------------------------------------------------------
+
+with_request_id(#{?REQUEST_ID := _} = CowboyReq) ->
+    CowboyReq;
+with_request_id(CowboyReq) ->
+    CowboyReq#{?REQUEST_ID => binary:encode_hex(crypto:strong_rand_bytes(8), lowercase)}.
 
 %% The patterns `parse_qs/1` and `within_key_limit/3` split and scan with,
 %% compiled once at load rather than on every call.
