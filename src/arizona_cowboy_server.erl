@@ -22,7 +22,7 @@ as on a mounted one.
 started (a Nova or plain Cowboy application): it compiles the routes under that
 listener's ref without starting anything, and `arizona_cowboy_middleware`, placed
 in the listener's middleware chain, serves the requests they match and passes the
-rest on. It takes `routes`, `compress`, `error_page`, `ws_opts`,
+rest on. It takes `routes`, `compress`, `error_template`, `ws_opts`,
 `max_content_length` and `max_query_keys` as below; the owner configures the
 listener itself, TLS and `enable_connect_protocol` included. `unmount/1` forgets the routes,
 `notify_drain/2` tells the live sessions to wind down, and `drain/2` also waits
@@ -57,9 +57,10 @@ for the requests in flight, then unmounts, leaving the owner's listener running.
   over HTTP and gets the same `400`. Roadrunner has no such cap.
 - `compress` -- `true` (default) compresses pages and assets
   (`arizona_route:transforms/2`).
-- `error_page` -- `{Module, Function}` template rendered on a page crash in
-  dev. Unset by default: a dev crash is then served as plain text; set
-  `{arizona_error_page, render}` for Arizona's HTML dev page.
+- `error_template` -- `{Module, Function}` answering a page crash on any live
+  route, in any render target, handed the crash (see `arizona_http`). Unset by
+  default: the crashed route's render backend then answers
+  (`arizona_error_template`).
 - `proto_opts` -- merged into Cowboy's protocol options. `enable_connect_protocol`
   is `true` by default, so a client may open a WebSocket over HTTP/2 (RFC 8441).
   A `middlewares` or `env` given here replaces the adapter's own, so keep
@@ -335,10 +336,9 @@ stop_listener(Name) ->
 %% What a request on the listener reads: the compiled routes and the per-session
 %% limits, the same whether this adapter started the listener or mounted on it.
 stash(Routes, Opts) ->
-    %% `error_page` rides along only when the listener sets one.
-    BuildOpts = maps:merge(
-        #{compress => maps:get(compress, Opts, true)}, maps:with([error_page], Opts)
-    ),
+    %% The listener option set (compress, error_template, the dev reload URL) is
+    %% core's, built from the routes and the options.
+    BuildOpts = arizona_route:build_opts(Routes, Opts),
     #{
         routes => Routes,
         build_opts => BuildOpts,
