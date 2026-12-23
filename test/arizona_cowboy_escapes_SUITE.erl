@@ -426,6 +426,13 @@ ws_upgrade_with_more_keys_than_the_limit_is_400(Config) ->
     ?assertMatch(
         <<"HTTP/1.1 101 ", _/binary>>,
         upgrade(Config, <<"/ws?_az_path=/plain&", (keys(100))/binary>>)
+    ),
+    %% Every key the client can add to a reconnect. Whether the page then opens is core's to
+    %% say, by the keys it strips.
+    Client = ~"_az_path=/plain&_az_reconnect=1&_az_fps_follow=1&_az_refusal=1&_az_caps=%7B%7D&",
+    ?assertNotMatch(
+        <<"HTTP/1.1 400 ", _/binary>>,
+        upgrade(Config, <<"/ws?", Client/binary, (keys(100))/binary>>)
     ).
 
 %% A navigate cannot be answered `400`: the target is left unresolved, so the

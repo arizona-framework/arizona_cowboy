@@ -194,7 +194,7 @@ within_key_limit(#{kind := asset}, _Req, _Stash) ->
 within_key_limit(#{kind := Kind}, Req, #{max_query_keys := MaxKeys}) ->
     Uncounted =
         case Kind of
-            ws -> [~"_az_path", ~"_az_reconnect", ~"_az_fps_follow", ~"_az_caps"];
+            ws -> [~"_az_path", ~"_az_reconnect", ~"_az_fps_follow", ~"_az_refusal", ~"_az_caps"];
             _Other -> []
         end,
     arizona_cowboy_req:within_key_limit(
