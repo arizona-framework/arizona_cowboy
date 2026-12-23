@@ -59,8 +59,8 @@ for the requests in flight, then unmounts, leaving the owner's listener running.
   (`arizona_route:transforms/2`).
 - `error_template` -- `{Module, Function}` answering a page crash on any live
   route, in any render target, handed the crash (see `arizona_http`). Unset by
-  default: the crashed route's render backend then answers
-  (`arizona_error_template`).
+  default: a crash then answers plain text naming the request ID;
+  `{arizona_error_template, render}` shows the crash report.
 - `proto_opts` -- merged into Cowboy's protocol options. `enable_connect_protocol`
   is `true` by default, so a client may open a WebSocket over HTTP/2 (RFC 8441).
   A `middlewares` or `env` given here replaces the adapter's own, so keep
@@ -336,7 +336,7 @@ stop_listener(Name) ->
 %% What a request on the listener reads: the compiled routes and the per-session
 %% limits, the same whether this adapter started the listener or mounted on it.
 stash(Routes, Opts) ->
-    %% The listener option set (compress, error_template, the dev reload URL) is
+    %% The listener option set (compress, error_template, the reload route's URL) is
     %% core's, built from the routes and the options.
     BuildOpts = arizona_route:build_opts(Routes, Opts),
     #{

@@ -14,10 +14,10 @@ against this package from arizona's test profile.
 -export([answers_unknown_paths_and_methods/1]).
 -export([stops_once/1]).
 -export([error_template_is_threaded_only_when_set/1]).
--export([dev_crash_renders_the_backend_report/1]).
--export([dev_crash_of_a_crashing_template_is_plain_text/1]).
--export([prod_crash_shows_no_detail/1]).
--export([prod_crash_renders_the_configured_template/1]).
+-export([named_report_shows_the_crash/1]).
+-export([crashing_template_is_plain_text/1]).
+-export([unconfigured_crash_is_plain_text/1]).
+-export([configured_template_answers_the_crash/1]).
 -export([each_request_gets_its_own_id/1]).
 -export([a_rewrapped_request_keeps_its_id/1]).
 -export([a_transformed_response_mints_no_id/1]).
@@ -28,10 +28,10 @@ all() ->
         answers_unknown_paths_and_methods,
         stops_once,
         error_template_is_threaded_only_when_set,
-        dev_crash_renders_the_backend_report,
-        dev_crash_of_a_crashing_template_is_plain_text,
-        prod_crash_shows_no_detail,
-        prod_crash_renders_the_configured_template,
+        named_report_shows_the_crash,
+        crashing_template_is_plain_text,
+        unconfigured_crash_is_plain_text,
+        configured_template_answers_the_crash,
         each_request_gets_its_own_id,
         a_rewrapped_request_keeps_its_id,
         a_transformed_response_mints_no_id
@@ -71,7 +71,8 @@ stops_once(Config) when is_list(Config) ->
     ?assertEqual({error, not_found}, arizona_cowboy_server:stop(smoke_stop)).
 
 %% Core has no default error template, so the listener passes `error_template` on
-%% to its live routes only when its config sets one; a reload route makes it dev.
+%% to its live routes only when its config sets one, and `reload_url` when it
+%% serves a reload route.
 error_template_is_threaded_only_when_set(Config) when is_list(Config) ->
     {ok, _} = arizona_cowboy_server:start(smoke_no_page, #{
         transport_opts => [{port, pick_port()}],
@@ -97,16 +98,17 @@ error_template_is_threaded_only_when_set(Config) when is_list(Config) ->
         ok = arizona_cowboy_server:stop(smoke_page)
     end.
 
-%% On a dev listener (it serves a reload route) an `?html` route's crash is the
-%% HTML backend's crash report, naming the request's ID.
-dev_crash_renders_the_backend_report(Config) when is_list(Config) ->
+%% A listener naming `arizona_error_template` answers an `?html` route's crash
+%% with the HTML backend's crash report, naming the request's ID.
+named_report_shows_the_crash(Config) when is_list(Config) ->
     Port = pick_port(),
-    {ok, _} = arizona_cowboy_server:start(smoke_dev, #{
+    {ok, _} = arizona_cowboy_server:start(smoke_report, #{
         transport_opts => [{port, Port}],
         routes => [
             {live, ~"/crash", arizona_cowboy_smoke_crash, #{}},
             {reload, ~"/arizona/reload", #{}}
-        ]
+        ],
+        error_template => {arizona_error_template, render}
     }),
     try
         {Status, Body} = request([{port, Port}], ~"GET", ~"/crash"),
@@ -115,14 +117,14 @@ dev_crash_renders_the_backend_report(Config) when is_list(Config) ->
         ?assertNotEqual(nomatch, binary:match(Body, ~"crash_on_mount")),
         ?assertNotEqual(nomatch, binary:match(Body, ~"Request ID: "))
     after
-        ok = arizona_cowboy_server:stop(smoke_dev)
+        ok = arizona_cowboy_server:stop(smoke_report)
     end.
 
-%% A listener error template that crashes is answered with plain text: in dev
-%% the crash and the request's ID.
-dev_crash_of_a_crashing_template_is_plain_text(Config) when is_list(Config) ->
+%% A listener error template that crashes is answered with plain text naming
+%% only the request's ID, never the crash.
+crashing_template_is_plain_text(Config) when is_list(Config) ->
     Port = pick_port(),
-    {ok, _} = arizona_cowboy_server:start(smoke_dev_text, #{
+    {ok, _} = arizona_cowboy_server:start(smoke_crashing_template, #{
         transport_opts => [{port, Port}],
         routes => [
             {live, ~"/crash", arizona_cowboy_smoke_crash, #{}},
@@ -134,36 +136,41 @@ dev_crash_of_a_crashing_template_is_plain_text(Config) when is_list(Config) ->
         {Status, Head, Body} = request_head([{port, Port}], ~"GET", ~"/crash"),
         ?assertEqual(500, Status),
         ?assertNotEqual(nomatch, binary:match(Head, ~"content-type: text/plain")),
-        ?assertNotEqual(nomatch, binary:match(Body, ~"crash_on_mount")),
-        ?assertMatch({match, _}, re:run(Body, ~"\nRequest ID: [0-9a-f]{16}\n$"))
+        ?assertMatch(
+            {match, _}, re:run(Body, ~"^Internal Server Error\nRequest ID: [0-9a-f]{16}\n$")
+        )
     after
-        ok = arizona_cowboy_server:stop(smoke_dev_text)
+        ok = arizona_cowboy_server:stop(smoke_crashing_template)
     end.
 
-%% Outside dev the HTML backend's page never shows the crash: it names only the
-%% request's ID, which the adapter generated, and is never cached.
-prod_crash_shows_no_detail(Config) when is_list(Config) ->
+%% With no `error_template` there is no page, on a listener serving a reload route
+%% too: plain text naming only the request's ID, which the adapter generated,
+%% never cached.
+unconfigured_crash_is_plain_text(Config) when is_list(Config) ->
     Port = pick_port(),
-    {ok, _} = arizona_cowboy_server:start(smoke_prod, #{
+    {ok, _} = arizona_cowboy_server:start(smoke_unconfigured, #{
         transport_opts => [{port, Port}],
-        routes => [{live, ~"/crash", arizona_cowboy_smoke_crash, #{}}]
+        routes => [
+            {live, ~"/crash", arizona_cowboy_smoke_crash, #{}},
+            {reload, ~"/arizona/reload", #{}}
+        ]
     }),
     try
         {Status, Head, Body} = request_head([{port, Port}], ~"GET", ~"/crash"),
         ?assertEqual(500, Status),
-        ?assertNotEqual(nomatch, binary:match(Head, ~"content-type: text/html")),
+        ?assertNotEqual(nomatch, binary:match(Head, ~"content-type: text/plain")),
         ?assertNotEqual(nomatch, binary:match(Head, ~"cache-control: no-store")),
-        ?assertNotEqual(nomatch, binary:match(Body, ~"Something went wrong")),
-        ?assertMatch({match, _}, re:run(Body, ~"[0-9a-f]{16}")),
-        ?assertEqual(nomatch, binary:match(Body, ~"crash_on_mount"))
+        ?assertMatch(
+            {match, _}, re:run(Body, ~"^Internal Server Error\nRequest ID: [0-9a-f]{16}\n$")
+        )
     after
-        ok = arizona_cowboy_server:stop(smoke_prod)
+        ok = arizona_cowboy_server:stop(smoke_unconfigured)
     end.
 
-%% The listener's `error_template` answers the crash in production too.
-prod_crash_renders_the_configured_template(Config) when is_list(Config) ->
+%% The listener's `error_template` answers the crash.
+configured_template_answers_the_crash(Config) when is_list(Config) ->
     Port = pick_port(),
-    {ok, _} = arizona_cowboy_server:start(smoke_prod_page, #{
+    {ok, _} = arizona_cowboy_server:start(smoke_configured_template, #{
         transport_opts => [{port, Port}],
         routes => [{live, ~"/crash", arizona_cowboy_smoke_crash, #{}}],
         error_template => {arizona_cowboy_smoke_error_page, render}
@@ -177,7 +184,7 @@ prod_crash_renders_the_configured_template(Config) when is_list(Config) ->
         ?assertMatch({match, _}, re:run(Body, ~"-->[0-9a-f]{16}<!--")),
         ?assertEqual(nomatch, binary:match(Body, ~"crash_on_mount"))
     after
-        ok = arizona_cowboy_server:stop(smoke_prod_page)
+        ok = arizona_cowboy_server:stop(smoke_configured_template)
     end.
 
 %% Cowboy gives a request no ID, so the adapter mints one per request.
