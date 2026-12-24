@@ -112,9 +112,9 @@ doc-erl:
 # Publishes to Hex: shows the package and asks, Enter meaning yes (`ARGS=docs`
 # publishes the docs alone and never asks). In the docs profile, so the docs resolve
 # arizona's modules; the package's own requirements come from the default profile. Run
-# it alone: beside another target, make gives the question no terminal.
+# it alone: make runs targets in parallel, so it would not wait for another one.
 publish:
-	@test -t 0 || { echo "run 'make publish' alone, in a terminal"; exit 1; }
+	@[ "$(MAKECMDGOALS)" = publish ] && test -t 0 || { echo "run 'make publish' alone, in a terminal"; exit 1; }
 	rebar3 as docs hex publish $(ARGS)
 
 clean:
