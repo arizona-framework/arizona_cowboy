@@ -103,7 +103,10 @@ cover-erl:
 doc: doc-erl
 
 doc-erl:
-	@set -o pipefail; rebar3 doc 2>&1 | tee /dev/stderr | \
+	@# Compile first, outside the check: a dependency's own compiler warnings would
+	@# fail it.
+	rebar3 as arizona_docs compile
+	@set -o pipefail; rebar3 as arizona_docs doc 2>&1 | tee /dev/stderr | \
 		(! grep -q "warning")
 
 clean:
