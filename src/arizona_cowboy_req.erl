@@ -74,6 +74,7 @@ new(CowboyReq0) ->
     arizona_req:new(?MODULE, CowboyReq, #{
         method => cowboy_req:method(CowboyReq),
         path => cowboy_req:path(CowboyReq),
+        qs => cowboy_req:qs(CowboyReq),
         request_id => Id
     }).
 
