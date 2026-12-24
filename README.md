@@ -109,8 +109,7 @@ ok = arizona_cowboy_server:mount(my_listener, #{routes => ArizonaRoutes}).
 Do not guard Arizona pages with a Cowboy middleware that checks `cowboy_req:path/1`. A WebSocket
 upgrade names its page in the query and a live navigate names it in a frame, so the middleware
 never sees that page's path; and `//admin/` matches the route `/admin`. Put the check in each
-route's `middlewares`, which run on the page
-request, the upgrade and every navigate or patch. See
+route's `middlewares`, which run on the page request, the upgrade and every navigate or patch. See
 [Guarding a page](https://github.com/arizona-framework/arizona/blob/main/docs/architecture.md#guarding-a-page).
 
 ## Modules
