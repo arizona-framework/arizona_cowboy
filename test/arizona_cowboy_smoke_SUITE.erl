@@ -11,6 +11,7 @@ against this package from arizona's test profile.
 -export([end_per_suite/1]).
 
 -export([serves_a_controller_route/1]).
+-export([refuses_a_nul_in_a_header/1]).
 -export([answers_unknown_paths_and_methods/1]).
 -export([stops_once/1]).
 -export([error_template_is_threaded_only_when_set/1]).
@@ -25,6 +26,7 @@ against this package from arizona's test profile.
 all() ->
     [
         serves_a_controller_route,
+        refuses_a_nul_in_a_header,
         answers_unknown_paths_and_methods,
         stops_once,
         error_template_is_threaded_only_when_set,
@@ -46,6 +48,7 @@ init_per_suite(Config) ->
             {get, ~"/hello", arizona_cowboy_smoke_controller, #{state => #{body => ~"hi"}}},
             {get, ~"/id", arizona_cowboy_smoke_controller, #{state => request_id}},
             {get, ~"/rewrapped_id", arizona_cowboy_smoke_controller, #{state => rewrapped_id}},
+            {get, ~"/nul_header", arizona_cowboy_smoke_controller, #{state => nul_header}},
             {asset, ~"/static", {dir, filename:dirname(code:which(?MODULE))}, #{}}
         ]
     }),
@@ -57,6 +60,29 @@ end_per_suite(Config) when is_list(Config) ->
 
 serves_a_controller_route(Config) ->
     ?assertMatch({200, <<"hi">>}, request(Config, ~"GET", ~"/hello")).
+
+%% A NUL in a response header is no header any response may carry: refused with a
+%% 500, as Cowboy itself refuses a CR or LF, never sent on.
+refuses_a_nul_in_a_header(Config) ->
+    %% Cowboy does not close the socket of a crashed request at once, so read the
+    %% head alone rather than up to the close.
+    {ok, Sock} = gen_tcp:connect("localhost", proplists:get_value(port, Config), [
+        binary, {active, false}
+    ]),
+    ok = gen_tcp:send(Sock, ~"GET /nul_header HTTP/1.1\r\nhost: localhost\r\n\r\n"),
+    Head = recv_head(Sock, <<>>),
+    ok = gen_tcp:close(Sock),
+    ?assertMatch(<<"HTTP/1.1 500 ", _/binary>>, Head),
+    ?assertEqual(nomatch, binary:match(Head, <<0>>)).
+
+recv_head(Sock, Acc) ->
+    case binary:match(Acc, ~"\r\n\r\n") of
+        nomatch ->
+            {ok, Data} = gen_tcp:recv(Sock, 0, 5000),
+            recv_head(Sock, <<Acc/binary, Data/binary>>);
+        _Found ->
+            Acc
+    end.
 
 answers_unknown_paths_and_methods(Config) ->
     ?assertMatch({404, _}, request(Config, ~"GET", ~"/nope")),
