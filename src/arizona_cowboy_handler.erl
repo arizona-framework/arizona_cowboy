@@ -120,13 +120,13 @@ terminate(_Reason, _Req, _State) ->
     ok.
 
 -doc """
-Cowboy `websocket_init/1`: joins the listener's session group (how a drain
-reaches the session) and starts the Arizona socket.
+Cowboy `websocket_init/1`: counts as a session of the listener (how a drain
+reaches it) and starts the Arizona socket.
 """.
 -spec websocket_init(State) -> {[cow_ws:frame()], State} when
     State :: map().
 websocket_init(#{listener := Listener, ws := WsState} = State) ->
-    ok = arizona_pubsub:subscribe(arizona_cowboy_server:sessions(Listener), self()),
+    ok = arizona_cowboy_in_flight:add(Listener, session),
     to_cowboy(arizona_ws:init(WsState), State).
 
 -doc "Cowboy `websocket_handle/2`: text frames go to the socket.".
@@ -156,7 +156,7 @@ websocket_info(Msg, #{socket := Sock} = State) ->
 %% an unmount landing mid-request leaves it what it started with.
 init(Req, Name, #{table := Table} = Stash) ->
     %% Counted in flight until this process exits, so a drain waits for it.
-    ok = arizona_pubsub:subscribe(arizona_cowboy_server:requests(Name), self()),
+    ok = arizona_cowboy_in_flight:add(Name, request),
     case arizona_route_table:match(cowboy_req:method(Req), cowboy_req:path(Req), Table) of
         not_found ->
             {ok, reply({404, [], <<>>}, Req), Name};

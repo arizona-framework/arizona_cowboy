@@ -26,11 +26,17 @@ a cycle).
 ]}.
 ```
 
-and list both in your application's `applications`:
+and list both in your application's `applications`, the adapter first:
 
 ```erlang
-{applications, [kernel, stdlib, arizona, arizona_cowboy]}.
+{applications, [kernel, stdlib, arizona_cowboy, arizona]}.
 ```
+
+The order matters in a release. Arizona starts its listener as it boots, which
+starts the adapter when it is not running yet, but only as a `temporary`
+application: should the adapter then fail for good, the node would stay up
+answering `500` instead of going down to be restarted. Listed first, the release
+starts it `permanent`, as it does the rest.
 
 ## Configuration
 
@@ -118,6 +124,7 @@ route's `middlewares`, which run on the page request, the upgrade and every navi
 | ------ | ------- |
 | `arizona_cowboy_server` | The `arizona_server` adapter: boots, drains and stops listeners |
 | `arizona_cowboy_handler` | The listener's one handler: routes with `arizona_route_table` |
+| `arizona_cowboy_in_flight` | The node's requests and live sessions in flight, which a drain notifies and waits for |
 | `arizona_cowboy_req` | The `arizona_req` adapter |
 | `arizona_cowboy_middleware` | Serves Arizona routes ahead of any Cowboy router, on this adapter's listener or one another framework owns |
 

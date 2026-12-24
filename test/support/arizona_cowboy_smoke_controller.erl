@@ -1,7 +1,7 @@
 -module(arizona_cowboy_smoke_controller).
 -moduledoc """
 **TEST FIXTURE.** A controller answering with its route's `body`, the request's ID,
-or a header holding a NUL, which the adapter must refuse.
+a header holding a NUL, which the adapter must refuse, or once a test releases it.
 """.
 
 -export([handle/2]).
@@ -20,4 +20,11 @@ handle(Req, #{state := nul_header}) ->
 handle(Req, #{state := rewrapped_id}) ->
     Again = arizona_cowboy_req:new(arizona_req:raw(Req)),
     Ids = [arizona_req:request_id(Req), ~" ", arizona_req:request_id(Again)],
-    {{200, [{~"content-type", ~"text/plain"}], Ids}, Req}.
+    {{200, [{~"content-type", ~"text/plain"}], Ids}, Req};
+%% In flight until the test it tells of itself releases it.
+handle(Req, #{state := {held, Test}}) ->
+    Test ! {held, self()},
+    receive
+        release -> {{200, [], ~"released"}, Req}
+    after 30000 -> error(never_released)
+    end.
