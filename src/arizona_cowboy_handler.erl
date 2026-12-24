@@ -363,9 +363,14 @@ cookie_id(Line) ->
     {Name, Attr(~"domain"), Attr(~"path")}.
 
 %% A field sent twice becomes one comma-joined line (RFC 9110 §5.3).
+%% Every response header passes here, so this is where a header no response may
+%% carry is refused: Cowboy already answers 500 for a CR or LF in a value, but sends
+%% a NUL on, which RFC 9110 forbids and some clients and proxies mishandle. Raised
+%% like Cowboy's own refusal, so the client gets a 500 and the log the header.
 header_map(Headers) ->
     lists:foldl(
         fun({Name, Value}, Acc) ->
+            ok = check_no_nul(Name, Value),
             case Acc of
                 #{Name := Prev} -> Acc#{Name => [Prev, ~", ", Value]};
                 #{} -> Acc#{Name => Value}
@@ -374,6 +379,12 @@ header_map(Headers) ->
         #{},
         Headers
     ).
+
+check_no_nul(Name, Value) ->
+    case binary:match(iolist_to_binary([Name, Value]), <<0>>) of
+        nomatch -> ok;
+        _Found -> erlang:error({unsafe_header, Name})
+    end.
 
 %% The wildcard's segments, refused when any could leave the directory.
 asset_file(Dir, Segments) ->
