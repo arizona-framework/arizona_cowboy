@@ -26,6 +26,9 @@ cowboy:start_clear(my_listener, [{port, 8080}], #{
 }),
 ok = arizona_cowboy_server:mount(my_listener, #{routes => ArizonaRoutes}).
 ```
+
+A middleware placed before this one cannot guard a live page by its path: the page is
+also reached through the WebSocket endpoint. Put the check in the route's `middlewares`.
 """.
 
 -behaviour(cowboy_middleware).
