@@ -9,7 +9,7 @@ SHELL := /bin/bash
 	check check-dirty check-fast check-erl check-fmt check-lint check-hank check-xref check-dialyzer \
 	test test-eunit test-ct test-erl test-conformance \
 	cover cover-erl \
-	doc doc-erl \
+	doc doc-erl publish \
 	clean
 
 all: ci
@@ -108,6 +108,11 @@ doc-erl:
 	rebar3 as docs compile
 	@set -o pipefail; rebar3 doc 2>&1 | tee /dev/stderr | \
 		(! grep -q "warning")
+
+# Publishes to Hex, asking first. In the docs profile, so the docs resolve arizona's
+# modules; the package's own requirements come from the default profile.
+publish:
+	rebar3 as docs hex publish $(ARGS)
 
 clean:
 	rebar3 clean
