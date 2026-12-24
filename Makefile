@@ -9,7 +9,7 @@ SHELL := /bin/bash
 	check check-dirty check-fast check-erl check-fmt check-lint check-hank check-xref check-dialyzer \
 	test test-eunit test-ct test-erl test-conformance \
 	cover cover-erl \
-	doc doc-erl \
+	doc doc-erl publish \
 	clean
 
 all: ci
@@ -103,8 +103,19 @@ cover-erl:
 doc: doc-erl
 
 doc-erl:
+	@# Compile first, outside the check: a dependency's own compiler warnings would
+	@# fail it.
+	rebar3 as docs compile
 	@set -o pipefail; rebar3 doc 2>&1 | tee /dev/stderr | \
 		(! grep -q "warning")
+
+# Publishes to Hex: shows the package and asks, Enter meaning yes (`ARGS=docs`
+# publishes the docs alone and never asks). In the docs profile, so the docs resolve
+# arizona's modules; the package's own requirements come from the default profile. Run
+# it alone: make runs targets in parallel, so it would not wait for another one.
+publish:
+	@[ "$(MAKECMDGOALS)" = publish ] && test -t 0 || { echo "run 'make publish' alone, in a terminal"; exit 1; }
+	rebar3 as docs hex publish $(ARGS)
 
 clean:
 	rebar3 clean

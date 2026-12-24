@@ -124,6 +124,9 @@ jobs:
       - name: Check code
         run: make check-erl
 
+      - name: Generate docs
+        run: make doc-erl
+
   test:
     name: Test
 
