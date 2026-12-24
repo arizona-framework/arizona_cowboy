@@ -94,8 +94,6 @@ for the requests in flight, then unmounts, leaving the owner's listener running.
 
 %% Called by `erl_error` via the `error_info` annotation, not directly.
 -ignore_xref([format_error/2]).
--export([sessions/1]).
--export([requests/1]).
 
 %% --------------------------------------------------------------------
 %% Types
@@ -136,6 +134,7 @@ when `Ref` already serves Arizona routes.
 mount(Ref, Opts0) ->
     case persistent_term:get(?KEY(Ref), undefined) of
         undefined ->
+            ok = start_app(),
             #{routes := Routes} = Opts = arizona_config:resolve(Opts0),
             persistent_term:put(
                 ?KEY(Ref), (stash(Routes, Opts))#{owner => other, answers_misses => false}
@@ -183,8 +182,8 @@ stop(Name) ->
 -doc """
 Drains the listener `Name`: stops accepting connections, tells every live
 session `{arizona_drain, Deadline}` (through `arizona_socket:drain/2`), and waits
-up to `Timeout` milliseconds for every request in flight -- a page, a controller
-reply, a loop, a WebSocket session -- to finish, then stops it, closing the idle
+up to `Timeout` milliseconds for every request in flight on this node -- a page, a
+controller reply, a loop, a WebSocket session -- to finish, then stops it, closing the idle
 keep-alive connections and killing what is left.
 """.
 -spec drain(Name, Timeout) -> ok | {error, not_found} when
@@ -276,29 +275,19 @@ format_error({bad_max_query_keys, Max}, _ST) ->
 format_error({bad_scheme, Scheme}, _ST) ->
     #{general => io_lib:format("scheme must be http or https, not ~0tp", [Scheme])}.
 
--doc """
-The pubsub group of the listener's requests in flight, every process answering
-one; a process leaves it when it exits.
-""".
--spec requests(Name) -> {?MODULE, requests, atom()} when
-    Name :: atom().
-requests(Name) ->
-    {?MODULE, requests, Name}.
-
--doc "The pubsub group of the listener's live WebSocket sessions.".
--spec sessions(Name) -> {?MODULE, sessions, atom()} when
-    Name :: atom().
-sessions(Name) ->
-    {?MODULE, sessions, Name}.
-
 %% --------------------------------------------------------------------
 %% Internal functions
 %% --------------------------------------------------------------------
 
+%% Cowboy with it, and the process a request in flight is counted through.
+start_app() ->
+    {ok, _} = application:ensure_all_started(arizona_cowboy),
+    ok.
+
 start_new(Name, #{routes := Routes} = Opts) ->
     Tls = tls(Opts),
     Stash = stash(Routes, Opts),
-    {ok, _} = application:ensure_all_started(cowboy),
+    ok = start_app(),
     UserProtoOpts = maps:get(proto_opts, Opts, #{}),
     %% With the adapter's default chain, the router behind the middleware holds
     %% only the catch-all to the handler, so the middleware answers every miss
@@ -392,14 +381,13 @@ transport_opts(Opts) ->
     end.
 
 notify_sessions(Name, Deadline) ->
-    arizona_pubsub:broadcast(sessions(Name), {arizona_cowboy_drain, Deadline}).
+    lists:foreach(
+        fun(Pid) -> Pid ! {arizona_cowboy_drain, Deadline} end,
+        arizona_cowboy_in_flight:sessions(Name)
+    ).
 
-%% A process leaves its group when it exits. A WebSocket session counts too: it
-%% leaves the request process when it upgrades and joins `sessions/1`.
 await_requests(Name, Deadline) ->
-    Idle =
-        arizona_pubsub:subscribers(requests(Name)) =:= [] andalso
-            arizona_pubsub:subscribers(sessions(Name)) =:= [],
+    Idle = arizona_cowboy_in_flight:is_idle(Name),
     case Idle orelse erlang:monotonic_time(millisecond) >= Deadline of
         true ->
             ok;

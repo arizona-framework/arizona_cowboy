@@ -1,7 +1,8 @@
 {application, arizona_cowboy, [
     {description, "Cowboy HTTP/WS adapter for Arizona"},
     {vsn, semver},
-    {registered, []},
+    {registered, [arizona_cowboy_sup, arizona_cowboy_in_flight]},
+    {mod, {arizona_cowboy_app, []}},
     {applications, [
         kernel,
         stdlib,

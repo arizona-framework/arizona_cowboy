@@ -118,6 +118,7 @@ route's `middlewares`, which run on the page request, the upgrade and every navi
 | ------ | ------- |
 | `arizona_cowboy_server` | The `arizona_server` adapter: boots, drains and stops listeners |
 | `arizona_cowboy_handler` | The listener's one handler: routes with `arizona_route_table` |
+| `arizona_cowboy_in_flight` | The node's requests and live sessions in flight, which a drain notifies and waits for |
 | `arizona_cowboy_req` | The `arizona_req` adapter |
 | `arizona_cowboy_middleware` | Serves Arizona routes ahead of any Cowboy router, on this adapter's listener or one another framework owns |
 
