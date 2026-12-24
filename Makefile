@@ -109,9 +109,12 @@ doc-erl:
 	@set -o pipefail; rebar3 doc 2>&1 | tee /dev/stderr | \
 		(! grep -q "warning")
 
-# Publishes to Hex, asking first. In the docs profile, so the docs resolve arizona's
-# modules; the package's own requirements come from the default profile.
+# Publishes to Hex: shows the package and asks, Enter meaning yes (`ARGS=docs`
+# publishes the docs alone and never asks). In the docs profile, so the docs resolve
+# arizona's modules; the package's own requirements come from the default profile. Run
+# it alone: beside another target, make gives the question no terminal.
 publish:
+	@test -t 0 || { echo "run 'make publish' alone, in a terminal"; exit 1; }
 	rebar3 as docs hex publish $(ARGS)
 
 clean:
