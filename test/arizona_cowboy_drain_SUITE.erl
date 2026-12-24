@@ -19,6 +19,7 @@ one that hangs fails its test.
 -export([drain_waits_for_a_request_in_flight/1]).
 -export([drain_gives_up_at_the_deadline/1]).
 -export([drain_does_not_wait_for_a_killed_session/1]).
+-export([a_process_killed_while_it_is_added_leaves_nothing/1]).
 -export([drain_leaves_the_other_nodes_sessions_open/1]).
 -export([a_tracker_crash_loses_no_session/1]).
 -export([sessions_open_while_the_tracker_is_stuck/1]).
@@ -45,6 +46,7 @@ all() ->
         drain_waits_for_a_request_in_flight,
         drain_gives_up_at_the_deadline,
         drain_does_not_wait_for_a_killed_session,
+        a_process_killed_while_it_is_added_leaves_nothing,
         drain_leaves_the_other_nodes_sessions_open,
         a_tracker_crash_loses_no_session,
         sessions_open_while_the_tracker_is_stuck
@@ -142,6 +144,16 @@ drain_does_not_wait_for_a_killed_session(Config) when is_list(Config) ->
     exit(Session, kill),
     ?assertEqual({error, closed}, gen_tcp:recv(Sock, 0, 5000)),
     ?assertEqual(ok, arizona_cowboy_server:drain(drain_killed, ?PAST_TIMETRAP)).
+
+%% Cowboy kills a request's process when its client hangs up, at any point of its
+%% being added. The scheduler switches a process out once it has spent its
+%% reductions, so starting each one at a different distance from that limit stops
+%% some of them between any two steps, where the kill then finds them. One left
+%% behind keeps the listener busy for good, and the timetrap fails the test.
+a_process_killed_while_it_is_added_leaves_nothing(Config) when is_list(Config) ->
+    {ok, _} = application:ensure_all_started(arizona_cowboy),
+    [kill_while_added(drain_added, 3900 + I rem 120) || I <- lists:seq(1, 20000)],
+    await_idle(drain_added).
 
 %% Every node of a cluster runs its listener under the same name, and a rolling
 %% deploy drains one of them.
@@ -241,6 +253,38 @@ listen(Name) ->
         ]
     }),
     ranch:get_port(Name).
+
+%% Adds a process that has spent `Reductions` of its turn, killed by another one
+%% it tells just before.
+kill_while_added(Name, Reductions) ->
+    Killer = spawn(fun() ->
+        receive
+            {kill, Pid} -> exit(Pid, kill)
+        after 5000 -> error(never_told_to_kill)
+        end
+    end),
+    {Added, MRef} = spawn_monitor(fun() ->
+        true = erlang:bump_reductions(Reductions),
+        Killer ! {kill, self()},
+        ok = arizona_cowboy_in_flight:add(Name, request),
+        receive
+        after ?PAST_TIMETRAP -> ok
+        end
+    end),
+    receive
+        {'DOWN', MRef, process, Added, killed} -> ok
+    after 5000 -> error(not_killed)
+    end.
+
+await_idle(Name) ->
+    case arizona_cowboy_in_flight:is_idle(Name) of
+        true ->
+            ok;
+        false ->
+            receive
+            after 20 -> await_idle(Name)
+            end
+    end.
 
 %% What a traced drain does next: finds the listener idle or not, or stops it.
 next_drain_step(Drain) ->

@@ -5,7 +5,7 @@ WebSocket sessions, which a drain notifies and waits for.
 
 One table row per process, on this node only: every node of a cluster runs its
 listener under the same name, and a drain is one node's. Adding a process costs
-the same however many there are, so a deploy's burst of reconnects is not held
+hardly more however many there are, so a deploy's burst of reconnects is not held
 up here. A row goes when its process exits, however it exits: this server
 monitors each one.
 """.
@@ -65,13 +65,15 @@ again as one.
     Kind :: request | session.
 add(Name, Kind) ->
     Key = {Name, self()},
-    case ets:insert_new(?MODULE, {Key, Kind}) of
-        true ->
-            gen_server:cast(?MODULE, {monitor, Key});
-        false ->
-            true = ets:insert(?MODULE, {Key, Kind}),
-            ok
-    end.
+    %% Asked for first: a process killed between the two steps then leaves no row,
+    %% where the other way round it would leave one nothing ever removes.
+    ok =
+        case ets:member(?MODULE, Key) of
+            true -> ok;
+            false -> gen_server:cast(?MODULE, {monitor, Key})
+        end,
+    true = ets:insert(?MODULE, {Key, Kind}),
+    ok.
 
 -doc "The live WebSocket sessions of the listener `Name`.".
 -spec sessions(Name) -> [pid()] when
