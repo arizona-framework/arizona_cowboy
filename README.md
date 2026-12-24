@@ -26,11 +26,17 @@ a cycle).
 ]}.
 ```
 
-and list both in your application's `applications`:
+and list both in your application's `applications`, the adapter first:
 
 ```erlang
-{applications, [kernel, stdlib, arizona, arizona_cowboy]}.
+{applications, [kernel, stdlib, arizona_cowboy, arizona]}.
 ```
+
+The order matters in a release. Arizona starts its listener as it boots, which
+starts the adapter when it is not running yet, but only as a `temporary`
+application: should the adapter then fail for good, the node would stay up
+answering `500` instead of going down to be restarted. Listed first, the release
+starts it `permanent`, as it does the rest.
 
 ## Configuration
 

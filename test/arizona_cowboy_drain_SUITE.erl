@@ -2,9 +2,13 @@
 -moduledoc """
 What a drain reaches and waits for: the listener's live sessions and the
 requests in flight on it, on this node only.
+
+A drain that must end by itself is given longer than the suite's timetrap, so
+one that hangs fails its test.
 """.
 -include_lib("stdlib/include/assert.hrl").
 
+-export([suite/0]).
 -export([all/0]).
 -export([init_per_suite/1]).
 -export([end_per_suite/1]).
@@ -17,11 +21,21 @@ requests in flight on it, on this node only.
 -export([drain_does_not_wait_for_a_killed_session/1]).
 -export([drain_leaves_the_other_nodes_sessions_open/1]).
 -export([a_tracker_crash_loses_no_session/1]).
--export([tracking_costs_the_same_at_any_size/1]).
+-export([sessions_open_while_the_tracker_is_stuck/1]).
 
 %% Called on the peer nodes.
 -export([peer_listen/1]).
+-export([peer_subscribe/1]).
+-export([peer_await_subscriber/1]).
 -ignore_xref([peer_listen/1]).
+-ignore_xref([peer_subscribe/1]).
+-ignore_xref([peer_await_subscriber/1]).
+
+-define(TIMETRAP, 60000).
+-define(PAST_TIMETRAP, 2 * ?TIMETRAP).
+
+suite() ->
+    [{timetrap, ?TIMETRAP}].
 
 all() ->
     [
@@ -33,7 +47,7 @@ all() ->
         drain_does_not_wait_for_a_killed_session,
         drain_leaves_the_other_nodes_sessions_open,
         a_tracker_crash_loses_no_session,
-        tracking_costs_the_same_at_any_size
+        sessions_open_while_the_tracker_is_stuck
     ].
 
 init_per_suite(Config) ->
@@ -46,7 +60,7 @@ end_per_suite(Config) when is_list(Config) ->
 drain_closes_the_live_sessions(Config) when is_list(Config) ->
     Port = listen(drain_sessions),
     Socks = [ws_open(Port) || _ <- lists:seq(1, 3)],
-    ?assertEqual(ok, arizona_cowboy_server:drain(drain_sessions, 5000)),
+    ?assertEqual(ok, arizona_cowboy_server:drain(drain_sessions, ?PAST_TIMETRAP)),
     ?assertEqual([1001, 1001, 1001], [ws_close_code(Sock) || Sock <- Socks]),
     ?assertEqual({error, not_found}, arizona_cowboy_server:drain(drain_sessions, 5000)).
 
@@ -70,29 +84,44 @@ drain_reaches_only_its_listener(Config) when is_list(Config) ->
     try
         Sock = ws_open(Port),
         Other = ws_open(OtherPort),
-        ?assertEqual(ok, arizona_cowboy_server:drain(drain_one, 5000)),
+        ?assertEqual(ok, arizona_cowboy_server:drain(drain_one, ?PAST_TIMETRAP)),
         ?assertEqual(1001, ws_close_code(Sock)),
         ?assert(ws_answers_ping(Other))
     after
         ok = arizona_cowboy_server:stop(drain_other)
     end.
 
+%% Cowboy lets a running request finish as its listener stops, so the response
+%% arriving proves nothing: the drain itself must see the request, and stop the
+%% listener only once it is gone.
 drain_waits_for_a_request_in_flight(Config) when is_list(Config) ->
     Port = listen(drain_request),
     {Sock, Action} = held_request(Port),
     {Drain, MRef} = spawn_monitor(fun() ->
-        exit({drained, arizona_cowboy_server:drain(drain_request, 5000)})
+        receive
+            go -> exit({drained, arizona_cowboy_server:drain(drain_request, ?PAST_TIMETRAP)})
+        after 5000 -> error(never_told_to_drain)
+        end
     end),
-    receive
-        {'DOWN', MRef, process, Drain, Early} -> error({drained_too_early, Early})
-    after 300 -> ok
-    end,
-    Action ! release,
-    {ok, Response} = gen_tcp:recv(Sock, 0, 5000),
-    ?assertMatch(<<"HTTP/1.1 200", _/binary>>, Response),
-    receive
-        {'DOWN', MRef, process, Drain, Result} -> ?assertEqual({drained, ok}, Result)
-    after 5000 -> error(never_drained)
+    IsIdle = {arizona_cowboy_in_flight, is_idle, 1},
+    Stop = {cowboy, stop_listener, 1},
+    {module, cowboy} = code:ensure_loaded(cowboy),
+    1 = erlang:trace_pattern(IsIdle, [{'_', [], [{return_trace}]}], []),
+    1 = erlang:trace_pattern(Stop, true, []),
+    1 = erlang:trace(Drain, true, [call]),
+    try
+        Drain ! go,
+        ?assertEqual({is_idle, false}, next_drain_step(Drain)),
+        Action ! release,
+        ?assertMatch({ok, <<"HTTP/1.1 200", _/binary>>}, gen_tcp:recv(Sock, 0, 5000)),
+        ?assertEqual([{is_idle, true}, stop_listener], drain_steps_after_busy(Drain)),
+        receive
+            {'DOWN', MRef, process, Drain, Result} -> ?assertEqual({drained, ok}, Result)
+        after 5000 -> error(never_drained)
+        end
+    after
+        erlang:trace_pattern(IsIdle, false, []),
+        erlang:trace_pattern(Stop, false, [])
     end.
 
 drain_gives_up_at_the_deadline(Config) when is_list(Config) ->
@@ -108,13 +137,11 @@ drain_gives_up_at_the_deadline(Config) when is_list(Config) ->
 %% A session killed outright runs no cleanup of its own.
 drain_does_not_wait_for_a_killed_session(Config) when is_list(Config) ->
     Port = listen(drain_killed),
-    Before = processes(),
     Sock = ws_open(Port),
-    [exit(Pid, kill) || Pid <- processes() -- Before],
+    [Session] = arizona_cowboy_in_flight:sessions(drain_killed),
+    exit(Session, kill),
     ?assertEqual({error, closed}, gen_tcp:recv(Sock, 0, 5000)),
-    {Micros, Result} = timer:tc(fun() -> arizona_cowboy_server:drain(drain_killed, 20000) end),
-    ?assertEqual(ok, Result),
-    ?assert(Micros < 10_000_000).
+    ?assertEqual(ok, arizona_cowboy_server:drain(drain_killed, ?PAST_TIMETRAP)).
 
 %% Every node of a cluster runs its listener under the same name, and a rolling
 %% deploy drains one of them.
@@ -127,8 +154,11 @@ drain_leaves_the_other_nodes_sessions_open(Config) when is_list(Config) ->
         true = peer:call(Peer2, net_kernel, connect_node, [Node1]),
         Sock1 = ws_open(Port1),
         Sock2 = ws_open(Port2),
-        %% Past the nodes learning of each other's processes.
-        timer:sleep(500),
+        %% The nodes share core's pubsub groups, and a node hears of another's
+        %% members in the order they joined: once the first knows this one, it
+        %% would know a session put in a group before it, too.
+        ok = peer:call(Peer2, ?MODULE, peer_subscribe, [drain_cluster_seen]),
+        ok = peer:call(Peer1, ?MODULE, peer_await_subscriber, [drain_cluster_seen]),
         ?assertEqual(ok, peer:call(Peer1, arizona_cowboy_server, drain, [drain_cluster, 3000])),
         ?assertEqual(1001, ws_close_code(Sock1)),
         ?assert(ws_answers_ping(Sock2))
@@ -139,6 +169,8 @@ drain_leaves_the_other_nodes_sessions_open(Config) when is_list(Config) ->
 
 %% The sessions open before the crash are still reached, and still waited for.
 a_tracker_crash_loses_no_session(Config) when is_list(Config) ->
+    %% Its supervisor counts restarts, those of an earlier run included.
+    _ = application:stop(arizona_cowboy),
     Port = listen(drain_crash),
     Sock = ws_open(Port),
     Tracker = whereis(arizona_cowboy_in_flight),
@@ -148,26 +180,44 @@ a_tracker_crash_loses_no_session(Config) when is_list(Config) ->
         {'DOWN', MRef, process, Tracker, killed} -> ok
     after 5000 -> error(tracker_not_killed)
     end,
-    {Micros, Result} = timer:tc(fun() -> arizona_cowboy_server:drain(drain_crash, 20000) end),
-    ?assertEqual(ok, Result),
-    ?assertEqual(1001, ws_close_code(Sock)),
-    ?assert(Micros < 10_000_000).
+    ?assertEqual(ok, arizona_cowboy_server:drain(drain_crash, ?PAST_TIMETRAP)),
+    ?assertEqual(1001, ws_close_code(Sock)).
 
-%% A deploy reconnects every session at once, so a cost growing with the
-%% sessions already there would make the burst quadratic. Counted in reductions,
-%% the work the scheduler charges for, which no other load on the machine moves.
-tracking_costs_the_same_at_any_size(Config) when is_list(Config) ->
-    Few = [track() || _ <- lists:seq(1, 10)],
-    Small = lists:min([Cost || {_, Cost} <- Few]),
-    Many = [track() || _ <- lists:seq(1, 5000)],
-    Last = lists:nthtail(4990, Many),
-    Large = lists:min([Cost || {_, Cost} <- Last]),
-    [exit(Pid, kill) || {Pid, _} <- Few ++ Many],
-    ?assert(Large < 3 * Small).
+%% A deploy reconnects every session at once: none may queue behind the others in
+%% one process to be counted, so they open, counted, while that process is stuck.
+sessions_open_while_the_tracker_is_stuck(Config) when is_list(Config) ->
+    Port = listen(drain_stuck),
+    ok = sys:suspend(arizona_cowboy_in_flight),
+    Socks =
+        try
+            Opened = [ws_open(Port) || _ <- lists:seq(1, 20)],
+            ?assertEqual(20, length(arizona_cowboy_in_flight:sessions(drain_stuck))),
+            Opened
+        after
+            ok = sys:resume(arizona_cowboy_in_flight)
+        end,
+    ?assertEqual(ok, arizona_cowboy_server:drain(drain_stuck, ?PAST_TIMETRAP)),
+    ?assertEqual([1001], lists:usort([ws_close_code(Sock) || Sock <- Socks])).
 
 peer_listen(Name) ->
     {ok, _} = application:ensure_all_started(arizona),
     listen(Name).
+
+%% Subscribes a process that outlives the call.
+peer_subscribe(Topic) ->
+    Pid = spawn(fun() -> timer:sleep(infinity) end),
+    arizona_pubsub:subscribe(Topic, Pid).
+
+peer_await_subscriber(Topic) ->
+    case arizona_pubsub:monitor(Topic) of
+        {_Ref, [_ | _]} ->
+            ok;
+        {Ref, []} ->
+            receive
+                {Ref, join, Topic, _Pids} -> ok
+            after 10000 -> error(never_joined)
+            end
+    end.
 
 %% --------------------------------------------------------------------
 %% Helpers
@@ -192,22 +242,21 @@ listen(Name) ->
     }),
     ranch:get_port(Name).
 
-%% A process serving a listener, and the reductions counting it took.
-track() ->
-    Test = self(),
-    Pid = spawn(fun() ->
-        {reductions, Before} = process_info(self(), reductions),
-        ok = arizona_cowboy_in_flight:add(drain_cost, request),
-        {reductions, After} = process_info(self(), reductions),
-        Test ! {self(), After - Before},
-        receive
-            stop -> ok
-        after 60000 -> ok
-        end
-    end),
+%% What a traced drain does next: finds the listener idle or not, or stops it.
+next_drain_step(Drain) ->
     receive
-        {Pid, Cost} -> {Pid, Cost}
-    after 5000 -> error(never_tracked)
+        {trace, Drain, return_from, {arizona_cowboy_in_flight, is_idle, 1}, Idle} ->
+            {is_idle, Idle};
+        {trace, Drain, call, {cowboy, stop_listener, [_Name]}} ->
+            stop_listener
+    after 5000 -> error(drain_does_nothing)
+    end.
+
+drain_steps_after_busy(Drain) ->
+    case next_drain_step(Drain) of
+        {is_idle, false} -> drain_steps_after_busy(Drain);
+        stop_listener -> [stop_listener];
+        {is_idle, true} = Idle -> [Idle, next_drain_step(Drain)]
     end.
 
 %% A request whose action has started and waits for a `release`.

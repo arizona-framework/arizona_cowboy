@@ -20,7 +20,7 @@ as on a mounted one.
 
 `mount/2` serves Arizona routes on a Cowboy listener that something else
 started (a Nova or plain Cowboy application): it compiles the routes under that
-listener's ref without starting anything, and `arizona_cowboy_middleware`, placed
+listener's ref without starting a listener, and `arizona_cowboy_middleware`, placed
 in the listener's middleware chain, serves the requests they match and passes the
 rest on. It takes `routes`, `compress`, `error_template`, `ws_opts`,
 `max_content_length` and `max_query_keys` as below; the owner configures the
@@ -279,7 +279,8 @@ format_error({bad_scheme, Scheme}, _ST) ->
 %% Internal functions
 %% --------------------------------------------------------------------
 
-%% Cowboy with it, and the process a request in flight is counted through.
+%% Cowboy with it, and the process that prunes `arizona_cowboy_in_flight`.
+%% `temporary` when this starts it, hence the application order the README asks for.
 start_app() ->
     {ok, _} = application:ensure_all_started(arizona_cowboy),
     ok.
