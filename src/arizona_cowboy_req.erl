@@ -151,7 +151,8 @@ parse_cookies(CowboyReq) ->
 %% Cowboy already lowercases names and combines a repeated field. Over HTTP/2 and
 %% HTTP/3 the authority is a pseudo-header Cowboy keeps apart from the headers, and
 %% browsers send no `host` beside it, so `host` is made from the authority. A `host`
-%% header sent there gives way to it: Cowboy checks the two agree over HTTP/2 only.
+%% header sent there gives way to it: Cowboy refuses one that differs from the
+%% authority, so nothing is lost, and the value has one form whichever was sent.
 -spec parse_headers(cowboy_req:req()) -> arizona_req:headers().
 parse_headers(#{version := Version} = CowboyReq) when
     Version =:= 'HTTP/2'; Version =:= 'HTTP/3'

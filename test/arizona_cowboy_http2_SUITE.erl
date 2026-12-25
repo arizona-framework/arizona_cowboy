@@ -13,6 +13,7 @@ route, a WebSocket upgrade and a navigate alike.
 -export([a_same_origin_post_is_served/1]).
 -export([an_authority_on_the_default_port_has_none/1]).
 -export([a_cross_origin_post_is_403/1]).
+-export([an_https_page_behind_a_tls_proxy_is_served/1]).
 -export([a_websocket_opens_from_its_own_origin_only/1]).
 -export([host_is_the_authority/1]).
 -export([host_over_http1_is_the_header_sent/1]).
@@ -26,6 +27,7 @@ all() ->
         a_same_origin_post_is_served,
         an_authority_on_the_default_port_has_none,
         a_cross_origin_post_is_403,
+        an_https_page_behind_a_tls_proxy_is_served,
         a_websocket_opens_from_its_own_origin_only,
         host_is_the_authority,
         host_over_http1_is_the_header_sent,
@@ -78,13 +80,36 @@ a_cross_origin_post_is_403(Config) ->
     Http = <<"http://", (authority(Config))/binary>>,
     ?assertMatch({403, _}, post(Config, [{~"origin", Http}])).
 
+%% A proxy that ends TLS may forward over cleartext HTTP/2: the page's `Origin` is https
+%% on a connection that is not, with or without `X-Forwarded-Proto`.
+an_https_page_behind_a_tls_proxy_is_served(Config) when is_list(Config) ->
+    Name = http2_clear,
+    Port = pick_port(),
+    {ok, _} = arizona_cowboy_server:start(Name, #{
+        transport_opts => [{port, Port}],
+        routes => [{post, ~"/hello", arizona_cowboy_smoke_controller, #{state => #{body => ~"hi"}}}]
+    }),
+    Clear = [{port, Port}, {transport, tcp}],
+    Host = {~"host", ~"app.example"},
+    Https = {~"origin", ~"https://app.example"},
+    Forwarded = {~"x-forwarded-proto", ~"https"},
+    try
+        ?assertEqual({200, ~"hi"}, post(Clear, [Host, Https])),
+        ?assertEqual({200, ~"hi"}, post(Clear, [Host, Https, Forwarded])),
+        Http = {~"origin", ~"http://app.example"},
+        ?assertMatch({403, _}, post(Clear, [Host, Http, Forwarded])),
+        ?assertMatch({403, _}, post(Clear, [Host, {~"origin", ?EVIL}]))
+    after
+        ok = arizona_cowboy_server:stop(Name)
+    end.
+
 a_websocket_opens_from_its_own_origin_only(Config) ->
     Origin = <<"https://", (authority(Config))/binary>>,
     ?assertEqual(upgraded, upgrade(Config, Origin)),
     ?assertEqual({response, 403}, upgrade(Config, ?EVIL)).
 
-%% Cowboy compares a `host` header with the authority over HTTP/2, not HTTP/3, so
-%% the authority is what counts whatever the header names.
+%% The authority is what counts, whatever a `host` header beside it names (Cowboy
+%% itself refuses a request where the two differ).
 host_is_the_authority(Config) when is_list(Config) ->
     [
         ?assertEqual(
@@ -165,7 +190,7 @@ upgrade(Config, Origin) ->
 
 with_connection(Config, Fun) ->
     {ok, Conn} = gun:open("localhost", proplists:get_value(port, Config), #{
-        transport => tls,
+        transport => proplists:get_value(transport, Config, tls),
         tls_opts => [{verify, verify_none}],
         protocols => [http2],
         http2_opts => #{notify_settings_changed => true}
