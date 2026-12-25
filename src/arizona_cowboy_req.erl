@@ -148,8 +148,15 @@ parse_params(CowboyReq) ->
 parse_cookies(CowboyReq) ->
     cowboy_req:parse_cookies(CowboyReq).
 
-%% Cowboy already lowercases names and combines a repeated field.
+%% Cowboy already lowercases names and combines a repeated field. Over HTTP/2 and
+%% HTTP/3 the authority is a pseudo-header Cowboy keeps apart from the headers, and
+%% browsers send no `host` beside it, so `host` is made from the authority. A `host`
+%% header sent there gives way to it: Cowboy checks the two agree over HTTP/2 only.
 -spec parse_headers(cowboy_req:req()) -> arizona_req:headers().
+parse_headers(#{version := Version} = CowboyReq) when
+    Version =:= 'HTTP/2'; Version =:= 'HTTP/3'
+->
+    (cowboy_req:headers(CowboyReq))#{~"host" => authority(CowboyReq)};
 parse_headers(CowboyReq) ->
     cowboy_req:headers(CowboyReq).
 
@@ -215,6 +222,15 @@ resolve_route(_Path, _Qs, _CowboyReq) ->
 %% --------------------------------------------------------------------
 %% Internal functions
 %% --------------------------------------------------------------------
+
+%% The request's authority as a browser writes it in `Host` and `Origin`: the port left
+%% out when it is the scheme's default. Cowboy's `host` keeps an IPv6 address's brackets.
+authority(#{scheme := ~"https", host := Host, port := 443}) ->
+    Host;
+authority(#{scheme := ~"http", host := Host, port := 80}) ->
+    Host;
+authority(#{host := Host, port := Port}) ->
+    <<Host/binary, $:, (integer_to_binary(Port))/binary>>.
 
 with_request_id(#{?REQUEST_ID := _} = CowboyReq) ->
     CowboyReq;
