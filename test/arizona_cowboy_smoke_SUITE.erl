@@ -12,6 +12,7 @@ against this package from arizona's test profile.
 
 -export([serves_a_controller_route/1]).
 -export([refuses_a_nul_in_a_header/1]).
+-export([joins_a_repeated_header_without_its_empty_value/1]).
 -export([answers_unknown_paths_and_methods/1]).
 -export([stops_once/1]).
 -export([error_template_is_threaded_only_when_set/1]).
@@ -27,6 +28,7 @@ all() ->
     [
         serves_a_controller_route,
         refuses_a_nul_in_a_header,
+        joins_a_repeated_header_without_its_empty_value,
         answers_unknown_paths_and_methods,
         stops_once,
         error_template_is_threaded_only_when_set,
@@ -48,6 +50,9 @@ init_per_suite(Config) ->
             {get, ~"/hello", arizona_cowboy_smoke_controller, #{state => #{body => ~"hi"}}},
             {get, ~"/id", arizona_cowboy_smoke_controller, #{state => request_id}},
             {get, ~"/rewrapped_id", arizona_cowboy_smoke_controller, #{state => rewrapped_id}},
+            {get, ~"/repeated_header", arizona_cowboy_smoke_controller, #{
+                state => repeated_header
+            }},
             {get, ~"/nul_header", arizona_cowboy_smoke_controller, #{state => nul_header}},
             {asset, ~"/static", {dir, filename:dirname(code:which(?MODULE))}, #{}}
         ]
@@ -64,16 +69,25 @@ serves_a_controller_route(Config) ->
 %% A NUL in a response header is no header any response may carry: refused with a
 %% 500, as Cowboy itself refuses a CR or LF, never sent on.
 refuses_a_nul_in_a_header(Config) ->
-    %% Cowboy does not close the socket of a crashed request at once, so read the
-    %% head alone rather than up to the close.
+    Head = head(Config, ~"/nul_header"),
+    ?assertMatch(<<"HTTP/1.1 500 ", _/binary>>, Head),
+    ?assertEqual(nomatch, binary:match(Head, <<0>>)).
+
+joins_a_repeated_header_without_its_empty_value(Config) ->
+    Head = head(Config, ~"/repeated_header"),
+    ?assertMatch(<<"HTTP/1.1 200 ", _/binary>>, Head),
+    ?assertMatch({_, _}, binary:match(Head, ~"\r\nx-list: a, b\r\n")).
+
+%% Cowboy does not close the socket of a crashed request at once, so the head is
+%% read alone rather than up to the close.
+head(Config, Path) ->
     {ok, Sock} = gen_tcp:connect("localhost", proplists:get_value(port, Config), [
         binary, {active, false}
     ]),
-    ok = gen_tcp:send(Sock, ~"GET /nul_header HTTP/1.1\r\nhost: localhost\r\n\r\n"),
+    ok = gen_tcp:send(Sock, [~"GET ", Path, ~" HTTP/1.1\r\nhost: localhost\r\n\r\n"]),
     Head = recv_head(Sock, <<>>),
     ok = gen_tcp:close(Sock),
-    ?assertMatch(<<"HTTP/1.1 500 ", _/binary>>, Head),
-    ?assertEqual(nomatch, binary:match(Head, <<0>>)).
+    Head.
 
 recv_head(Sock, Acc) ->
     case binary:match(Acc, ~"\r\n\r\n") of
