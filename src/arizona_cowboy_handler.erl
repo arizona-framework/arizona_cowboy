@@ -362,23 +362,30 @@ cookie_id(Line) ->
     end,
     {Name, Attr(~"domain"), Attr(~"path")}.
 
-%% A field sent twice becomes one comma-joined line (RFC 9110 §5.3).
-%% Every response header passes here, so this is where a header no response may
-%% carry is refused: Cowboy already answers 500 for a CR or LF in a value, but sends
-%% a NUL on, which RFC 9110 forbids and some clients and proxies mishandle. Raised
-%% like Cowboy's own refusal, so the client gets a 500 and the log the header.
+%% A field sent twice becomes one comma-joined line (RFC 9110 §5.3), an empty value
+%% adding nothing to it: Cowboy answers 500 for a line ending in a space.
+%% Every response header passes here, so this is where a NUL, which no header may
+%% carry, is refused naming the header, whatever Cowboy's `invalid_response_headers`
+%% says. Raised like Cowboy's own refusal, so the client gets a 500.
 header_map(Headers) ->
     lists:foldl(
         fun({Name, Value}, Acc) ->
             ok = check_no_nul(Name, Value),
             case Acc of
-                #{Name := Prev} -> Acc#{Name => [Prev, ~", ", Value]};
+                #{Name := Prev} -> Acc#{Name => join(Prev, Value)};
                 #{} -> Acc#{Name => Value}
             end
         end,
         #{},
         Headers
     ).
+
+join(Prev, Value) ->
+    case {iolist_size(Prev), iolist_size(Value)} of
+        {_, 0} -> Prev;
+        {0, _} -> Value;
+        {_, _} -> [Prev, ~", ", Value]
+    end.
 
 check_no_nul(Name, Value) ->
     case binary:match(iolist_to_binary([Name, Value]), <<0>>) of

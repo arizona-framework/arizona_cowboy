@@ -1,7 +1,8 @@
 -module(arizona_cowboy_smoke_controller).
 -moduledoc """
 **TEST FIXTURE.** A controller answering with its route's `body`, the request's ID,
-a header holding a NUL, which the adapter must refuse, or once a test releases it.
+a header holding a NUL, which the adapter must refuse, a header sent three times,
+one of them empty, or once a test releases it.
 """.
 
 -export([handle/2]).
@@ -17,6 +18,8 @@ handle(Req, #{state := request_id}) ->
 %% The request wrapped again from its raw value, as a navigate's rebuild does.
 handle(Req, #{state := nul_header}) ->
     {{200, [{~"x-bad", <<"a", 0, "b">>}], ~"never"}, Req};
+handle(Req, #{state := repeated_header}) ->
+    {{200, [{~"x-list", ~"a"}, {~"x-list", ~"b"}, {~"x-list", ~""}], ~"ok"}, Req};
 handle(Req, #{state := rewrapped_id}) ->
     Again = arizona_cowboy_req:new(arizona_req:raw(Req)),
     Ids = [arizona_req:request_id(Req), ~" ", arizona_req:request_id(Again)],
