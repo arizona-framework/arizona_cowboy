@@ -1,4 +1,4 @@
-# Code ownership for Arizona LiveView framework
+# Code ownership for arizona_cowboy
 # See https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
 
 # Global ownership - all files require review from maintainers
@@ -20,12 +20,3 @@
 /README.md @williamthome
 /CONTRIBUTING.md @williamthome
 /CHANGELOG.md @williamthome
-
-# JavaScript assets and configuration
-/assets/ @williamthome
-/package.json @williamthome
-/package-lock.json @williamthome
-
-# Git hooks and development tools
-/.husky/ @williamthome
-/scripts/ @williamthome
