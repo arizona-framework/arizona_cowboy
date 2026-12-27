@@ -11,7 +11,7 @@ suite that verifies it, are described in Arizona's
 ## Requirements
 
 - Erlang/OTP 28 or newer
-- [Arizona](https://github.com/arizona-framework/arizona) 0.4 or newer
+- [Arizona](https://github.com/arizona-framework/arizona) 0.5 or newer
 
 ## Installation
 
