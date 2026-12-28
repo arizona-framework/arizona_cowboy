@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a bug to improve Arizona
+about: Report a bug to improve arizona_cowboy
 title: ''
 labels: bug
 assignees: ''
@@ -16,14 +16,16 @@ A clear and concise description of what the bug is.
 A list of software versions where the bug is apparent, as detailed as possible:
 
 * Erlang/OTP: ...
+* arizona_cowboy: ...
 * Arizona: ...
+* Cowboy: ...
 * other (where applicable): ...
 
 ## How to replicate
 
 An ordered list of steps to replicate the bug:
 
-1. run `rebar3 as test ci`
+1. run `make ci`
 2. search for `...` in the error output
 3. look at file `...`
 
