@@ -188,7 +188,7 @@ jobs:
         id: setup-beam
         with:
           otp-version: ${{ matrix.otp }}
-          rebar3-version: "3.27.0"
+          rebar3-version: "3.28.1"
 
       # No _build cache: the test profile's arizona is a git dep on a branch,
       # which rebar3 never refetches once in _build.
