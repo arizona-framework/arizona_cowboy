@@ -79,8 +79,8 @@ test-erl:
 	rebar3 as test test
 
 # Arizona's conformance suite, run against this checkout: arizona's test profile
-# depends on this package, and a `_checkouts` link swaps in the local tree. The
-# smoke suite above only boots a listener; this is what verifies the adapter.
+# depends on this package, and a link in `lib` swaps in the local tree. There it
+# counts as arizona's own, so rebar3 measures its coverage, and only its.
 ARIZONA_REPO ?= https://github.com/arizona-framework/arizona.git
 ARIZONA_REF ?= main
 ARIZONA_DIR ?= $(CURDIR)/../.arizona_cowboy-conformance
@@ -88,13 +88,15 @@ ARIZONA_DIR ?= $(CURDIR)/../.arizona_cowboy-conformance
 test-conformance:
 	rm -rf $(ARIZONA_DIR)
 	git clone --quiet --depth 1 --branch $(ARIZONA_REF) $(ARIZONA_REPO) $(ARIZONA_DIR)
-	mkdir -p $(ARIZONA_DIR)/_checkouts
-	ln -s $(CURDIR) $(ARIZONA_DIR)/_checkouts/arizona_cowboy
+	mkdir -p $(ARIZONA_DIR)/lib _build/test/cover
+	ln -s $(CURDIR) $(ARIZONA_DIR)/lib/arizona_cowboy
+	echo '{cover_excl_apps, [arizona]}.' >> $(ARIZONA_DIR)/rebar.config
 	cd $(ARIZONA_DIR) && ARIZONA_CONFORMANCE_DRIVER=arizona_conformance_cowboy \
-		rebar3 as test ct --suite=arizona_server_conformance_SUITE
+		rebar3 as test ct --cover --suite=test/arizona_server_conformance_SUITE
+	cp $(ARIZONA_DIR)/_build/test/cover/ct.coverdata _build/test/cover/conformance.coverdata
 
-# The smoke suite alone covers little of the adapter; arizona's suites exercise
-# it, so this is informational, not a gate.
+# Over what `test-erl` and `test-conformance` reached together. The first alone
+# covers little of the adapter.
 cover: cover-erl
 
 cover-erl:
