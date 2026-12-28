@@ -23,6 +23,8 @@ against this package from arizona's test profile.
 -export([each_request_gets_its_own_id/1]).
 -export([a_rewrapped_request_keeps_its_id/1]).
 -export([a_transformed_response_mints_no_id/1]).
+-export([an_odd_cookie_does_not_refuse_the_request/1]).
+-export([cookies_are_read_leniently/1]).
 
 all() ->
     [
@@ -38,7 +40,9 @@ all() ->
         configured_template_answers_the_crash,
         each_request_gets_its_own_id,
         a_rewrapped_request_keeps_its_id,
-        a_transformed_response_mints_no_id
+        a_transformed_response_mints_no_id,
+        an_odd_cookie_does_not_refuse_the_request,
+        cookies_are_read_leniently
     ].
 
 init_per_suite(Config) ->
@@ -53,6 +57,7 @@ init_per_suite(Config) ->
             {get, ~"/repeated_header", arizona_cowboy_smoke_controller, #{
                 state => repeated_header
             }},
+            {get, ~"/cookies", arizona_cowboy_smoke_controller, #{state => cookies}},
             {get, ~"/nul_header", arizona_cowboy_smoke_controller, #{state => nul_header}},
             {asset, ~"/static", {dir, filename:dirname(code:which(?MODULE))}, #{}}
         ]
@@ -265,6 +270,55 @@ request_id_of(Config) ->
 build_opts(Name) ->
     #{build_opts := BuildOpts} = persistent_term:get({arizona_cowboy_server, Name}),
     BuildOpts.
+
+%% Cowboy's own parser raises on each of these, which was a `400` or a `500`.
+an_odd_cookie_does_not_refuse_the_request(Config) ->
+    Many = iolist_to_binary(
+        lists:join(~"; ", [[~"c", integer_to_binary(N), ~"=1"] || N <- lists:seq(1, 101)])
+    ),
+    [
+        ?assertMatch({Cookie, 200}, {Cookie, cookie_status(Config, Cookie)})
+     || Cookie <- [~"=x", ~"a=1; =x", ~"a=1; b=\t", Many]
+    ].
+
+cookie_status(Config, Cookie) ->
+    {ok, Sock} = gen_tcp:connect("localhost", proplists:get_value(port, Config), [
+        binary, {active, false}
+    ]),
+    ok = gen_tcp:send(Sock, [
+        ~"GET /cookies HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\ncookie: ",
+        Cookie,
+        ~"\r\n\r\n"
+    ]),
+    {ok, <<"HTTP/1.1 ", Status:3/binary, _/binary>>} = gen_tcp:recv(Sock, 0, 5000),
+    ok = gen_tcp:close(Sock),
+    binary_to_integer(Status).
+
+%% The request is not a whole one, which Dialyzer would have `cowboy_req` refuse.
+-dialyzer({nowarn_function, cookies_are_read_leniently/1}).
+cookies_are_read_leniently(Config) when is_list(Config) ->
+    Read = fun(Cookie) ->
+        arizona_cowboy_req:parse_cookies(cowboy_request(#{~"cookie" => Cookie}))
+    end,
+    ?assertEqual([], arizona_cowboy_req:parse_cookies(cowboy_request(#{}))),
+    [
+        ?assertEqual({Cookie, Expected}, {Cookie, Read(Cookie)})
+     || {Cookie, Expected} <:- [
+            {<<>>, []},
+            {~"=x", []},
+            {~"foo", []},
+            {~"a=1; foo; =x; b=2", [{~"a", ~"1"}, {~"b", ~"2"}]},
+            {~"a=1;;b=2;", [{~"a", ~"1"}, {~"b", ~"2"}]},
+            {~" a = 1 ;\tb=", [{~"a", ~"1"}, {~"b", <<>>}]},
+            {~"a=b=c; a=2", [{~"a", ~"b=c"}, {~"a", ~"2"}]},
+            {~"a=\"q s\",x", [{~"a", ~"\"q s\",x"}]},
+            {<<"a=", 255>>, [{~"a", <<255>>}]}
+        ]
+    ].
+
+%% Only what reading its cookies takes.
+cowboy_request(Headers) ->
+    #{method => ~"GET", path => ~"/", qs => <<>>, version => 'HTTP/1.1', headers => Headers}.
 
 %% A port the OS just handed out, so parallel runs do not collide.
 pick_port() ->
