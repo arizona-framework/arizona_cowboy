@@ -144,9 +144,21 @@ parse_bindings(CowboyReq) ->
 parse_params(CowboyReq) ->
     parse_qs(cowboy_req:qs(CowboyReq)).
 
+%% Not `cowboy_req:parse_cookies/1`, which refuses the whole request for one pair it
+%% cannot read (no name, a control character) and for more than 100 pairs. The browser
+%% sends what any page of the site or of a sibling domain has set, so one such cookie
+%% would keep a visitor out of every page that reads the session. A pair without a name
+%% or a `=` is left out, as every adapter does; the header's size is the listener's to
+%% limit.
 -spec parse_cookies(cowboy_req:req()) -> arizona_req:cookies().
 parse_cookies(CowboyReq) ->
-    cowboy_req:parse_cookies(CowboyReq).
+    [
+        {Name, arizona_ascii:trim(Value)}
+     || Pair <- binary:split(cowboy_req:header(~"cookie", CowboyReq, <<>>), ~";", [global]),
+        [RawName, Value] <- [binary:split(Pair, ~"=")],
+        Name <- [arizona_ascii:trim(RawName)],
+        Name =/= <<>>
+    ].
 
 %% Cowboy already lowercases names and combines a repeated field. Over HTTP/2 and
 %% HTTP/3 the authority is a pseudo-header Cowboy keeps apart from the headers, and

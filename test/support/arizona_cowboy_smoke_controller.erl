@@ -1,8 +1,8 @@
 -module(arizona_cowboy_smoke_controller).
 -moduledoc """
-**TEST FIXTURE.** A controller answering with its route's `body`, the request's ID,
-a header holding a NUL, which the adapter must refuse, a header sent three times,
-one of them empty, or once a test releases it.
+**TEST FIXTURE.** A controller answering with its route's `body`, the request's ID, the
+number of its cookies, a header holding a NUL, which the adapter must refuse, a header
+sent three times, one of them empty, or once a test releases it.
 """.
 
 -export([handle/2]).
@@ -15,6 +15,9 @@ handle(Req, #{state := #{body := Body}}) ->
     {{200, [{~"content-type", ~"text/plain"}], Body}, Req};
 handle(Req, #{state := request_id}) ->
     {{200, [{~"content-type", ~"text/plain"}], arizona_req:request_id(Req)}, Req};
+handle(Req0, #{state := cookies}) ->
+    {Cookies, Req} = arizona_req:cookies(Req0),
+    {{200, [{~"content-type", ~"text/plain"}], integer_to_binary(length(Cookies))}, Req};
 %% The request wrapped again from its raw value, as a navigate's rebuild does.
 handle(Req, #{state := nul_header}) ->
     {{200, [{~"x-bad", <<"a", 0, "b">>}], ~"never"}, Req};
