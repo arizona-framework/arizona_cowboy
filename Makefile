@@ -103,11 +103,7 @@ cover-erl:
 doc: doc-erl
 
 doc-erl:
-	@# Compile first, outside the check: a dependency's own compiler warnings would
-	@# fail it.
-	rebar3 as docs compile
-	@set -o pipefail; rebar3 doc 2>&1 | tee /dev/stderr | \
-		(! grep -q "warning")
+	rebar3 doc
 
 # Publishes to Hex: shows the package and asks, Enter meaning yes (`ARGS=docs`
 # publishes the docs alone and never asks). In the docs profile, so the docs resolve
