@@ -6,6 +6,16 @@ route, a WebSocket upgrade and a navigate alike.
 """.
 -include_lib("stdlib/include/assert.hrl").
 
+%% These hand the adapter a Cowboy request with only the keys it reads.
+-dialyzer(
+    {nowarn_function, [
+        host_is_the_authority/1,
+        host_over_http1_is_the_header_sent/1,
+        a_navigate_keeps_the_host/1,
+        host/1
+    ]}
+).
+
 -export([all/0]).
 -export([init_per_suite/1]).
 -export([end_per_suite/1]).
