@@ -39,7 +39,8 @@ for the requests in flight, then unmounts, leaving the owner's listener running.
   makes the listener HTTPS, so `scheme => https` is optional beside it;
   `scheme => https` without it raises `https_requires_tls`, and with
   `scheme => http` it raises `tls_with_http_scheme`, rather than serving the
-  certs' traffic in cleartext.
+  certs' traffic in cleartext. An option `ssl` refuses is
+  named in the error and in the log, a key, a password or another text in it as `redacted`.
 - `max_content_length` -- the largest request body a controller can read, in
   bytes (default `10485760`); a larger one reads as `{error, too_large}`.
 - `max_query_keys` -- the most keys a query string may hold: a non-negative
@@ -131,44 +132,21 @@ when `Ref` already serves Arizona routes.
 -spec mount(Ref, Opts) -> ok | {error, {already_started, Ref}} when
     Ref :: atom(),
     Opts :: map().
-mount(Ref, Opts0) ->
-    case persistent_term:get(?KEY(Ref), undefined) of
-        undefined ->
-            ok = start_app(),
-            #{routes := Routes} = Opts = arizona_config:resolve(Opts0),
-            persistent_term:put(
-                ?KEY(Ref), (stash(Routes, Opts))#{owner => other, answers_misses => false}
-            ),
-            arizona_server_registry:listener_up(?MODULE, Ref, Routes);
-        _Serving ->
-            {error, {already_started, Ref}}
-    end.
+mount(Ref, Opts) ->
+    without_args(fun() -> locked(fun() -> mount_unless_running(Ref, Opts) end) end).
 
 -doc "Stops serving Arizona routes on the listener `Ref`, which stays up.".
 -spec unmount(Ref) -> ok | {error, not_found} when
     Ref :: atom().
 unmount(Ref) ->
-    case persistent_term:get(?KEY(Ref), undefined) of
-        #{owner := other} ->
-            true = persistent_term:erase(?KEY(Ref)),
-            arizona_server_registry:listener_down(Ref);
-        _NotMounted ->
-            {error, not_found}
-    end.
+    locked(fun() -> unmount_mounted(Ref) end).
 
 -doc "Starts the Cowboy listener `Name` serving the Arizona `routes` in `Opts`.".
 -spec start(Name, Opts) -> {ok, pid()} | {error, term()} when
     Name :: atom(),
     Opts :: map().
-start(Name, Opts0) ->
-    case persistent_term:get(?KEY(Name), undefined) of
-        undefined ->
-            start_new(Name, arizona_config:resolve(Opts0));
-        _Running ->
-            %% Refused before anything is written: the running listener's
-            %% requests read the table under this name.
-            {error, {already_started, Name}}
-    end.
+start(Name, Opts) ->
+    without_args(fun() -> locked(fun() -> start_unless_running(Name, Opts) end) end).
 
 -doc "Stops the listener `Name` and forgets its routes.".
 -spec stop(Name) -> ok | {error, not_found} when
@@ -223,7 +201,7 @@ recompile_routes() ->
         fun
             ({?KEY(Name), #{routes := Routes, build_opts := BuildOpts} = Stash}) ->
                 Table = arizona_route_table:compile(Routes, BuildOpts, ?MODULE),
-                persistent_term:put(?KEY(Name), Stash#{table => Table});
+                locked(fun() -> put_table(Name, Stash, Table) end);
             (_Other) ->
                 ok
         end,
@@ -272,6 +250,18 @@ format_error({bad_max_query_keys, Max}, _ST) ->
             "max_query_keys must be a non-negative integer or infinity, not ~0tp", [Max]
         )
     };
+format_error(transport_opts_not_a_list, _ST) ->
+    #{general => "transport_opts must be a list"};
+format_error(tls_not_a_list, _ST) ->
+    #{general => "tls must be a list of ssl options"};
+format_error(options_not_a_map, _ST) ->
+    #{general => "the listener options must be a map"};
+format_error(missing_routes, _ST) ->
+    #{general => "the listener options have no routes => [...]"};
+format_error(ws_opts_not_a_map, _ST) ->
+    #{general => "ws_opts must be a map"};
+format_error(proto_opts_not_a_map, _ST) ->
+    #{general => "proto_opts must be a map"};
 format_error({bad_scheme, Scheme}, _ST) ->
     #{general => io_lib:format("scheme must be http or https, not ~0tp", [Scheme])}.
 
@@ -285,11 +275,77 @@ start_app() ->
     {ok, _} = application:ensure_all_started(arizona_cowboy),
     ok.
 
-start_new(Name, #{routes := Routes} = Opts) ->
+%% The options may hold a TLS key and its password. Whoever starts a listener logs what
+%% this raises with its stack trace, whose first entry can hold the arguments of the call
+%% that raised, so each is cut to its arity: the reason and the line still say what is
+%% wrong.
+without_args(Fun) ->
+    try
+        Fun()
+    catch
+        Class:Reason:Stacktrace ->
+            erlang:raise(Class, Reason, arizona_cowboy_crash:without_args(Stacktrace))
+    end.
+
+%% One change of a listener's entry at a time on this node: of two starts for the same name
+%% the second would take the routes of the first away as it fails, and a recompile would put
+%% back the entry a stop has just erased.
+locked(Fun) ->
+    global:trans({?MODULE, self()}, Fun, [node()]).
+
+%% Only into the entry it was compiled from: the listener may have stopped meanwhile.
+put_table(Name, Stash, Table) ->
+    case persistent_term:get(?KEY(Name), undefined) of
+        #{table := Current} = Serving when Serving =:= Stash#{table := Current} ->
+            persistent_term:put(?KEY(Name), Stash#{table := Table});
+        _StoppedOrAnother ->
+            ok
+    end.
+
+unmount_mounted(Ref) ->
+    case persistent_term:get(?KEY(Ref), undefined) of
+        #{owner := other} ->
+            true = persistent_term:erase(?KEY(Ref)),
+            arizona_server_registry:listener_down(Ref);
+        _NotMounted ->
+            {error, not_found}
+    end.
+
+start_unless_running(_Name, Opts) when not is_map(Opts) ->
+    config_error(options_not_a_map);
+start_unless_running(Name, Opts0) ->
+    case persistent_term:get(?KEY(Name), undefined) of
+        undefined ->
+            start_new(Name, arizona_config:resolve(Opts0));
+        _Running ->
+            %% Refused before anything is written: the running listener's
+            %% requests read the table under this name.
+            {error, {already_started, Name}}
+    end.
+
+mount_unless_running(_Ref, Opts) when not is_map(Opts) ->
+    config_error(options_not_a_map);
+mount_unless_running(Ref, Opts0) ->
+    case persistent_term:get(?KEY(Ref), undefined) of
+        undefined ->
+            ok = start_app(),
+            Opts = arizona_config:resolve(Opts0),
+            Routes = routes(Opts),
+            persistent_term:put(
+                ?KEY(Ref), (stash(Routes, Opts))#{owner => other, answers_misses => false}
+            ),
+            arizona_server_registry:listener_up(?MODULE, Ref, Routes);
+        _Serving ->
+            {error, {already_started, Ref}}
+    end.
+
+start_new(Name, Opts) ->
+    Routes = routes(Opts),
     Tls = tls(Opts),
+    TransportOpts = transport_opts(Opts),
     Stash = stash(Routes, Opts),
     ok = start_app(),
-    UserProtoOpts = maps:get(proto_opts, Opts, #{}),
+    UserProtoOpts = proto_opts(Opts),
     %% With the adapter's default chain, the router behind the middleware holds
     %% only the catch-all to the handler, so the middleware answers every miss
     %% itself rather than leave Cowboy's router to refuse a path it cannot parse.
@@ -306,7 +362,7 @@ start_new(Name, #{routes := Routes} = Opts) ->
         },
         UserProtoOpts
     ),
-    case start_listener(Name, Tls, transport_opts(Opts), ProtoOpts) of
+    case start_listener(Name, Tls, TransportOpts, ProtoOpts) of
         {ok, _Pid} = Ok ->
             ok = arizona_server_registry:listener_up(?MODULE, Name, Routes),
             Ok;
@@ -319,9 +375,28 @@ stop_listener(Name) ->
     %% The listener goes first, so no request arrives to find its routes gone
     %% and be answered `404` while it is still accepting.
     Result = cowboy:stop_listener(Name),
-    persistent_term:erase(?KEY(Name)),
-    ok = arizona_server_registry:listener_down(Name),
+    ok = locked(fun() -> forget_stopped(Name) end),
     Result.
+
+%% Not while a listener of the name runs: another start may have finished while this waited
+%% for the lock, and without its routes it would answer every request `404`.
+forget_stopped(Name) ->
+    case is_running(Name) of
+        true ->
+            ok;
+        false ->
+            _Erased = persistent_term:erase(?KEY(Name)),
+            arizona_server_registry:listener_down(Name)
+    end.
+
+is_running(Name) ->
+    try ranch:get_status(Name) of
+        _Status -> true
+    catch
+        error:badarg -> false;
+        %% It is on its way out.
+        exit:_ -> false
+    end.
 
 %% What a request on the listener reads: the compiled routes and the per-session
 %% limits, the same whether this adapter started the listener or mounted on it.
@@ -333,15 +408,19 @@ stash(Routes, Opts) ->
         routes => Routes,
         build_opts => BuildOpts,
         table => arizona_route_table:compile(Routes, BuildOpts, ?MODULE),
-        ws_opts => maps:merge(?WS_OPTS, maps:get(ws_opts, Opts, #{})),
+        ws_opts => ws_opts(Opts),
         max_content_length => maps:get(max_content_length, Opts, ?MAX_CONTENT_LENGTH),
         max_query_keys => query_key_limit(Opts)
     }.
 
+ws_opts(#{ws_opts := #{} = WsOpts}) -> maps:merge(?WS_OPTS, WsOpts);
+ws_opts(#{ws_opts := _}) -> config_error(ws_opts_not_a_map);
+ws_opts(#{}) -> ?WS_OPTS.
+
 query_key_limit(#{max_query_keys := Max}) when Max =:= infinity; is_integer(Max), Max >= 0 ->
     Max;
-query_key_limit(#{max_query_keys := Bad} = Opts) ->
-    config_error({bad_max_query_keys, Bad}, Opts);
+query_key_limit(#{max_query_keys := Bad}) ->
+    config_error({bad_max_query_keys, named(Bad)});
 query_key_limit(#{}) ->
     ?MAX_QUERY_KEYS.
 
@@ -350,36 +429,63 @@ suspend_owned(#{owner := self}, Name) ->
 suspend_owned(#{owner := other}, _Name) ->
     ok.
 
-start_listener(Name, none, TransportOpts, ProtoOpts) ->
-    cowboy:start_clear(Name, TransportOpts, ProtoOpts);
+start_listener(Name, none, SocketOpts, ProtoOpts) ->
+    listener_result(cowboy:start_clear(Name, ranch_opts(SocketOpts), ProtoOpts));
 start_listener(Name, Tls, TransportOpts, ProtoOpts) ->
-    cowboy:start_tls(Name, TransportOpts ++ Tls, ProtoOpts).
+    listener_result(
+        arizona_cowboy_secrets:clean_reports(fun() ->
+            cowboy:start_tls(Name, ranch_opts(TransportOpts ++ Tls), ProtoOpts)
+        end)
+    ).
+
+ranch_opts(SocketOpts) ->
+    #{socket_opts => SocketOpts, logger => arizona_cowboy_secrets}.
+
+listener_result({error, Reason}) -> {error, arizona_cowboy_secrets:error_reason(Reason)};
+listener_result(Started) -> Started.
+
+%% Both without the options in the error.
+routes(#{routes := Routes}) -> Routes;
+routes(_Opts) -> config_error(missing_routes).
+
+proto_opts(#{proto_opts := #{} = ProtoOpts}) -> ProtoOpts;
+proto_opts(#{proto_opts := _}) -> config_error(proto_opts_not_a_map);
+proto_opts(#{}) -> #{}.
 
 %% The TLS options the listener serves with, or `none` for plain HTTP. `tls`
 %% alone means https; either half of the pair without the other is refused
 %% rather than served in cleartext.
-tls(#{scheme := http, tls := _} = Opts) ->
-    config_error(tls_with_http_scheme, Opts);
+tls(#{scheme := http, tls := _}) ->
+    config_error(tls_with_http_scheme);
 tls(#{tls := Tls}) ->
+    is_proper_list(Tls) orelse config_error(tls_not_a_list),
     Tls;
-tls(#{scheme := https} = Opts) ->
-    config_error(https_requires_tls, Opts);
+tls(#{scheme := https}) ->
+    config_error(https_requires_tls);
 tls(#{scheme := http}) ->
     none;
-tls(#{scheme := Scheme} = Opts) ->
-    config_error({bad_scheme, Scheme}, Opts);
+tls(#{scheme := Scheme}) ->
+    config_error({bad_scheme, named(Scheme)});
 tls(#{}) ->
     none.
 
-config_error(Reason, Opts) ->
-    erlang:error(Reason, [Opts], [{error_info, #{module => ?MODULE}}]).
+%% A value in the place of another option's may be a secret.
+named(Value) when is_atom(Value); is_number(Value) -> Value;
+named(_Value) -> redacted.
+
+config_error(Reason) ->
+    erlang:error(Reason, none, [{error_info, #{module => ?MODULE}}]).
 
 transport_opts(Opts) ->
     TransportOpts = maps:get(transport_opts, Opts, []),
+    is_proper_list(TransportOpts) orelse config_error(transport_opts_not_a_list),
     case lists:keymember(port, 1, TransportOpts) of
         true -> TransportOpts;
         false -> [{port, 4040} | TransportOpts]
     end.
+
+is_proper_list(List) when is_integer(length(List)) -> true;
+is_proper_list(_Other) -> false.
 
 notify_sessions(Name, Deadline) ->
     lists:foreach(

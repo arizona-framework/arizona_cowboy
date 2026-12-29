@@ -1,7 +1,7 @@
 {"1.2.0",
 [{<<"cowboy">>,{pkg,<<"cowboy">>,<<"2.23.0">>},0},
  {<<"cowlib">>,{pkg,<<"cowlib">>,<<"2.24.0">>},1},
- {<<"ranch">>,{pkg,<<"ranch">>,<<"2.5.0">>},1}]}.
+ {<<"ranch">>,{pkg,<<"ranch">>,<<"2.5.0">>},0}]}.
 [
 {pkg_hash,[
  {<<"cowboy">>, <<"B76410B9F7E4E639B530EFBDDA3F035B238DAA8B0B8C04DA109BF03CB46F42AD">>},

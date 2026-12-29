@@ -74,7 +74,7 @@ route only the name, and the listener is read here.
         | {cowboy_loop, Req, map()}
         | {cowboy_websocket, Req, map(), map()}.
 init(Req, Opts) ->
-    arizona_cowboy_crash:without_request(fun() -> route(Req, Opts) end).
+    arizona_cowboy_crash:start_without_request(fun() -> route(Req, Opts) end).
 
 -doc "Cowboy `cowboy_loop` `info/3`: hands a message to the controller's loop.".
 -spec info(Msg, Req, State) -> {ok, Req, State} | {stop, Req, State} when
@@ -325,11 +325,16 @@ controller_reply(Entry, _Handler, {Status, Headers, Body}, Req, Listener) when
     is_integer(Status)
 ->
     finish(Entry, Req, {Status, Headers, Body}, Listener);
-controller_reply(Entry, _Handler, {stream, Status, Headers, Fun}, Req, Listener) ->
+controller_reply(Entry, _Handler, {stream, Status, Headers, Fun}, Req, Listener) when
+    is_function(Fun, 1)
+->
     {Status1, Headers1} = wrap_head(Entry, Req, Status, Headers),
     Req1 = stream_reply(Status1, Headers1, Req),
     Fun(fun(Data, IsFin) -> cowboy_req:stream_body(Data, IsFin, Req1) end),
     {ok, Req1, Listener};
+%% No fun of one argument: refused before the status is sent.
+controller_reply(_Entry, _Handler, {stream, Status, _Headers, _NoFun}, _Req, _Listener) ->
+    error({bad_reply, {stream, Status, redacted, redacted}});
 controller_reply(
     Entry, _Handler, {sendfile, Status, Headers, {Path, Offset, Length}}, Req, Listener
 ) ->
@@ -507,6 +512,11 @@ name(Name) -> unicode:characters_to_binary(Name, unicode, file:native_name_encod
 
 cache_control({asset, _Path, _Source, #{cache_control := Value}}) ->
     [{~"cache-control", Value}];
+%% The names of the client's files stay the same from version to version.
+cache_control(Route) when
+    element(1, element(3, Route)) =:= priv_dir, element(2, element(3, Route)) =:= arizona
+->
+    [{~"cache-control", ~"no-cache"}];
 cache_control(_Route) ->
     [].
 

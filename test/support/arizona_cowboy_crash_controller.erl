@@ -10,6 +10,8 @@ stack trace or in the reason.
 -export([no_clause/2]).
 -export([bad_match/2]).
 -export([thrown/2]).
+-export([thrown_reply/2]).
+-export([thrown_request/2]).
 -export([linked/2]).
 -export([loop/2]).
 -export([last_words/2]).
@@ -34,6 +36,13 @@ bad_match(Req, _Ctx) -> error({badmatch, {Req, [{seen, Req}]}}).
 
 -spec thrown(term(), term()) -> no_return().
 thrown(Req, _Ctx) -> throw({refused, Req}).
+
+%% For a middleware of the app's to answer with.
+-spec thrown_reply(term(), term()) -> no_return().
+thrown_reply(_Req, _Ctx) -> throw({respond, 302, [{~"set-cookie", ~"sid=S3CRETCOOKIE"}]}).
+
+-spec thrown_request(term(), term()) -> no_return().
+thrown_request(Req, _Ctx) -> throw({go, ~"/in", Req}).
 
 %% The reason of a process that crashed elsewhere: it brings a stack trace of its own.
 -spec linked(term(), term()) -> no_return().

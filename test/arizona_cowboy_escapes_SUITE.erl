@@ -536,17 +536,23 @@ max_query_keys_must_be_a_count_or_infinity(Config) when is_list(Config) ->
     [
         begin
             Opts = #{transport_opts => [{port, pick_port()}], max_query_keys => Bad, routes => []},
-            ?assertError({bad_max_query_keys, Bad}, arizona_cowboy_server:start(escapes_bad, Opts)),
-            ?assertError({bad_max_query_keys, Bad}, arizona_cowboy_server:mount(escapes_bad, Opts)),
+            ?assertError(
+                {bad_max_query_keys, Told}, arizona_cowboy_server:start(escapes_bad, Opts)
+            ),
+            ?assertError(
+                {bad_max_query_keys, Told}, arizona_cowboy_server:mount(escapes_bad, Opts)
+            ),
             #{general := Message} =
-                arizona_cowboy_server:format_error({bad_max_query_keys, Bad}, []),
+                arizona_cowboy_server:format_error({bad_max_query_keys, Told}, []),
             ?assertEqual(
                 <<"max_query_keys must be a non-negative integer or infinity, not ",
-                    (iolist_to_binary(io_lib:format("~0tp", [Bad])))/binary>>,
+                    (iolist_to_binary(io_lib:format("~0tp", [Told])))/binary>>,
                 iolist_to_binary(Message)
             )
         end
-     || Bad <- [-1, 100.0, ~"100", unlimited]
+     || {Bad, Told} <- [
+            {-1, -1}, {100.0, 100.0}, {~"100", redacted}, {unlimited, unlimited}
+        ]
     ],
     ?assertEqual({error, not_found}, arizona_cowboy_server:stop(escapes_bad)).
 

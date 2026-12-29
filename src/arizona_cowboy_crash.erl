@@ -17,6 +17,8 @@
 %% --------------------------------------------------------------------
 
 -export([without_request/1]).
+-export([start_without_request/1]).
+-export([without_args/1]).
 
 %% `limit_list/3` and `limit_map/4` take the same steps through different containers.
 -elvis([{elvis_style, dont_repeat_yourself, disable}]).
@@ -28,6 +30,15 @@
 -define(HIDDEN, redacted).
 %% What a log line holds at most of a term.
 -define(MAX_DEPTH, 20).
+-define(IS_VALUE_KIND(Kind),
+    (Kind =:= badmatch orelse Kind =:= case_clause orelse Kind =:= try_clause orelse
+        Kind =:= else_clause orelse Kind =:= with_clause orelse Kind =:= badmap orelse
+        Kind =:= badfun orelse
+        Kind =:= badrecord orelse Kind =:= bad_generator orelse Kind =:= bad_generators orelse
+        Kind =:= bad_filter orelse Kind =:= nocatch)
+).
+%% The longest name of a header or a cookie that is looked at.
+-define(MAX_NAME, 32).
 -define(MAX_ITEMS, 1000).
 -define(MAX_INTEGER, (1 bsl 1024)).
 %% What `erl_error` makes its explanation from.
@@ -54,6 +65,20 @@ without_request(Fun) ->
                     )
             end
     end.
+
+%% For the start of a request, which a middleware of the app's own may run by
+%% `arizona_cowboy_middleware:execute/2`. What is thrown is cleaned where values are shown too: a
+%% middleware that catches it would work for who develops and fail in production.
+-spec start_without_request(fun(() -> Result)) -> Result.
+start_without_request(Fun) ->
+    without_request(fun() ->
+        try
+            Fun()
+        catch
+            throw:Thrown:Stacktrace ->
+                erlang:raise(throw, loggable(throw, Thrown, Stacktrace), Stacktrace)
+        end
+    end).
 
 %% `Stacktrace` with the arity of each call for its arguments.
 -spec without_args(erlang:stacktrace()) -> erlang:stacktrace().
@@ -92,7 +117,19 @@ reason(Reason, Stacktrace) ->
         %% It checks the action's reply: its form is wrong, so that is what to show.
         arizona_controller -> outline(Reason);
         arizona -> hide(element(1, arizona_error:loggable(Reason, Stacktrace)));
-        app -> hide(Reason)
+        app -> hide(app_reason(Reason, Stacktrace))
+    end.
+
+%% What the app's session store raises can hold the session Arizona gave it: `arizona_req`
+%% calls the app's code for nothing else.
+app_reason(Reason, Stacktrace) ->
+    Core = [
+        Module
+     || {Module, _, _, _} <- Stacktrace, application:get_application(Module) =:= {ok, arizona}
+    ],
+    case Core of
+        [arizona_req | _] -> element(1, arizona_error:loggable(Reason, Stacktrace));
+        _ -> Reason
     end.
 
 %% By the first frame that is not a library call: a failed `maps:get` is its caller's.
@@ -162,31 +199,41 @@ cause(_Cause) -> none.
 
 %% `Term` with `redacted` for each request in it, Arizona's, Cowboy's or Roadrunner's, and for
 %% the arguments of each call.
-hide(#{adapter := Adapter, raw := _, method := Method}) when
-    is_atom(Adapter), is_binary(Method)
-->
-    ?HIDDEN;
-hide(#{ref := _, streamid := _, headers := _}) ->
-    ?HIDDEN;
-hide(#{method := Method, target := Target, version := {_, _}, headers := _}) when
-    is_binary(Method), is_binary(Target)
-->
-    ?HIDDEN;
+%% Elixir raises it itself, with the map that lacks the key.
+hide(#{'__struct__' := 'Elixir.KeyError', key := Key, term := _} = Error) ->
+    Error#{key := missing_key(Key), term := ?HIDDEN};
 hide(#{} = Map) ->
-    #{hide(Key) => hide(Value) || Key := Value <- Map};
+    case {is_request(Map), holds_request(maps:values(Map))} of
+        {true, _} -> ?HIDDEN;
+        {false, true} -> #{hide(Key) => beside_request(Value) || Key := Value <- Map};
+        {false, false} -> #{hide(Key) => hide_value(Key, Value) || Key := Value <- Map}
+    end;
 %% What `json:encode/1` raises for a value it cannot write.
 hide({unsupported_type, _Value}) ->
     {unsupported_type, ?HIDDEN};
 hide({badkey, Key}) ->
     {badkey, hide(missing_key(Key))};
 %% Elixir's `map.key` brings the map along.
-hide({badkey, Key, #{}}) ->
+hide({badkey, Key, _Value}) ->
     {badkey, hide(missing_key(Key)), ?HIDDEN};
-%% What stood in the place of a fun, such as the text of a `{stream, ...}` reply.
-hide({badfun, _NoFun}) ->
-    {badfun, ?HIDDEN};
+%% What Erlang puts there by itself: a match on a form that lacks one field holds all that was
+%% typed. Cowboy logs it as it is, Roadrunner hides it by itself.
+hide({Kind, Value}) when ?IS_VALUE_KIND(Kind) ->
+    {Kind, shape(hide(Value))};
+%% A process that ends with `badarg` has its stacktrace there.
+hide({badarg, Value}) ->
+    case Value of
+        [{_Module, _Function, _Args, _Location} | _] -> {badarg, hide(Value)};
+        _ -> {badarg, shape(hide(Value))}
+    end;
 hide({badarity, {Fun, Args}}) when is_integer(length(Args)) ->
     {badarity, {Fun, length(Args)}};
+%% Elixir's `%User{Value | ...}`.
+hide({badstruct, Struct, Value}) ->
+    {badstruct, Struct, shape(hide(Value))};
+%% Elixir's `Value and ...`.
+hide({badbool, Operator, Value}) ->
+    {badbool, Operator, shape(hide(Value))};
 %% A failed call: its arguments are the message. Its function has just run, so it is
 %% loaded, unlike what an app's own `{error, invalid, ["why"]}` would name.
 hide({Module, Function, Args} = Tuple) when
@@ -200,9 +247,10 @@ hide(Tuple) when is_tuple(Tuple) ->
     hide_elements(Tuple);
 %% The reason of another process that crashed has its stack trace.
 hide([Head | Tail] = List) ->
-    case is_tuple(Head) andalso is_stacktrace(List) of
-        true -> without_args(List);
-        false -> [hide(Head) | hide_tail(Tail)]
+    case {is_tuple(Head) andalso is_stacktrace(List), holds_request(List)} of
+        {true, _} -> without_args(List);
+        {false, true} -> list_beside_request(List);
+        {false, false} -> [hide(Head) | hide_tail(Tail)]
     end;
 hide(Term) ->
     Term.
@@ -215,6 +263,9 @@ missing_key(Key) when is_binary(Key) ->
         match -> Key;
         _ -> ?HIDDEN
     end;
+%% A phone's, or a customer's.
+missing_key(Key) when is_number(Key) ->
+    ?HIDDEN;
 missing_key(Key) when is_tuple(Key) ->
     list_to_tuple([missing_key(Element) || Element <- tuple_to_list(Key)]);
 missing_key(Key) when is_list(Key); is_map(Key); is_bitstring(Key) ->
@@ -227,8 +278,9 @@ call_args(Module, [Server | Args]) when
     Module =:= gen_server; Module =:= gen_statem; Module =:= gen_event
 ->
     [server(Server) | [?HIDDEN || _ <- Args]];
+%% A list, by which Roadrunner tells a call, and looks at the reason beside it.
 call_args(_Module, Args) ->
-    length(Args).
+    [?HIDDEN || _ <- Args].
 
 server(Server) when is_atom(Server); is_pid(Server) -> Server;
 server({Name, Node} = Server) when is_atom(Name), is_atom(Node) -> Server;
@@ -238,7 +290,79 @@ hide_tail([Head | Tail]) -> [hide(Head) | hide_tail(Tail)];
 hide_tail(Tail) -> hide(Tail).
 
 hide_elements(Tuple) ->
-    list_to_tuple([hide(Element) || Element <- tuple_to_list(Tuple)]).
+    Elements = tuple_to_list(Tuple),
+    case {holds_request(Elements), Elements} of
+        {true, _} -> beside_request(Tuple);
+        {false, [Name, Value]} -> {hide(Name), hide_value(Name, Value)};
+        {false, _} -> list_to_tuple([hide(Element) || Element <- Elements])
+    end.
+
+%% The atoms, the form of a tuple and the names of a map that read like one, since a map can be
+%% keyed by e-mails or tokens.
+shape(Term) when is_atom(Term); is_function(Term); Term =:= [] ->
+    Term;
+shape(Tuple) when is_tuple(Tuple) ->
+    list_to_tuple([shape(Element) || Element <- tuple_to_list(Tuple)]);
+shape(#{} = Map) ->
+    #{missing_key(Name) => ?HIDDEN || Name := _Value <- Map};
+shape(_Term) ->
+    ?HIDDEN.
+
+hide_value(Name, Value) ->
+    case is_credential(Name) of
+        true -> beside_request(Value);
+        false -> hide(Value)
+    end.
+
+%% Arizona's, also with keys taken out of it, or the server's: Cowboy and Roadrunner both give
+%% one a method, headers and a version, which an app's own call to another service has not.
+is_request(#{adapter := Adapter, method := Method}) ->
+    is_atom(Adapter) andalso is_binary(Method);
+is_request(#{method := Method, headers := _, version := _}) ->
+    is_binary(Method);
+is_request(_Term) ->
+    false.
+
+%% `arizona_req:cookies/1`, `body/1` and others return what they read with the request, and a
+%% failed match on that holds both. Words of the app and numbers stay.
+beside_request(Term) when is_atom(Term); is_number(Term); Term =:= [] ->
+    Term;
+beside_request(Tuple) when is_tuple(Tuple) ->
+    list_to_tuple([beside_request(Element) || Element <- tuple_to_list(Tuple)]);
+beside_request(_Term) ->
+    ?HIDDEN.
+
+list_beside_request([Head | Tail]) -> [beside_request(Head) | list_beside_request(Tail)];
+list_beside_request(Tail) -> beside_request(Tail).
+
+holds_request([Head | Tail]) -> is_request(Head) orelse holds_request(Tail);
+holds_request(Tail) -> is_request(Tail).
+
+%% The headers and the cookies that sign a visitor in, by the names they come with.
+is_credential(Name) when is_atom(Name) ->
+    is_credential(atom_to_binary(Name));
+is_credential([First | _] = Name) when is_integer(First), is_integer(length(Name)) ->
+    length(Name) =< ?MAX_NAME andalso lists:all(fun is_byte/1, Name) andalso
+        is_credential(list_to_binary(Name));
+is_credential(Name) when is_binary(Name), byte_size(Name) =< ?MAX_NAME ->
+    lists:member(<<<<(lower(Char))>> || <<Char>> <= Name>>, [
+        ~"cookie",
+        ~"cookies",
+        ~"set-cookie",
+        ~"authorization",
+        ~"proxy-authorization",
+        ~"az_session",
+        ~"__host-az_session",
+        ~"az_flash",
+        ~"__host-az_flash"
+    ]);
+is_credential(_Name) ->
+    false.
+
+is_byte(Char) -> is_integer(Char) andalso Char >= 0 andalso Char =< 255.
+
+lower(Char) when Char >= $A, Char =< $Z -> Char + 32;
+lower(Char) -> Char.
 
 is_stacktrace([]) ->
     true;
