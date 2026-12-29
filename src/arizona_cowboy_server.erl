@@ -354,7 +354,7 @@ start_new(Name, Opts) ->
             not is_map_key(env, UserProtoOpts),
     persistent_term:put(?KEY(Name), Stash#{owner => self, answers_misses => DefaultChain}),
     Dispatch = cowboy_router:compile([{'_', [{"/[...]", arizona_cowboy_handler, Name}]}]),
-    ProtoOpts = maps:merge(
+    ProtoOpts0 = maps:merge(
         #{
             middlewares => [arizona_cowboy_middleware, cowboy_router, cowboy_handler],
             env => #{dispatch => Dispatch},
@@ -362,6 +362,12 @@ start_new(Name, Opts) ->
         },
         UserProtoOpts
     ),
+    %% The adapter's own chain has nobody who could catch.
+    ProtoOpts =
+        case is_map_key(middlewares, UserProtoOpts) of
+            true -> arizona_cowboy_crash:around(ProtoOpts0);
+            false -> ProtoOpts0
+        end,
     case start_listener(Name, Tls, TransportOpts, ProtoOpts) of
         {ok, _Pid} = Ok ->
             ok = arizona_server_registry:listener_up(?MODULE, Name, Routes),

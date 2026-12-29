@@ -10,15 +10,18 @@ puts the path with its query there, crash or not.
 -export([all/0]).
 -export([init_per_suite/1]).
 -export([end_per_suite/1]).
+-export([init_per_testcase/2]).
 
 -export([crash_is_logged_without_the_request/1]).
 -export([upgrade_crash_is_logged_without_the_request/1]).
--export([middleware_catches_a_throw_without_the_request/1]).
+-export([middleware_catches_a_throw_whole/1]).
+-export([throw_after_the_start_is_no_reply/1]).
+-export([owned_listener_gets_a_throw_without_the_request/1]).
+-export([own_middlewares_run_as_cowboy_runs_them/1]).
 -export([uncaught_reply_is_logged_without_the_request/1]).
--export([reason_loses_only_the_request/1]).
 -export([log_says_what_is_wrong/1]).
+-export([older_arizona_shows_only_the_form/1]).
 -export([crashed_loop_hears_its_own_reason/1]).
--export([reason_is_cut_to_what_a_log_needs/1]).
 -export([missing_key_is_named/1]).
 -export([crash_is_answered_with_500/1]).
 
@@ -31,21 +34,21 @@ all() ->
     [
         crash_is_logged_without_the_request,
         upgrade_crash_is_logged_without_the_request,
-        middleware_catches_a_throw_without_the_request,
+        middleware_catches_a_throw_whole,
+        throw_after_the_start_is_no_reply,
+        owned_listener_gets_a_throw_without_the_request,
+        own_middlewares_run_as_cowboy_runs_them,
         uncaught_reply_is_logged_without_the_request,
-        reason_loses_only_the_request,
         log_says_what_is_wrong,
+        older_arizona_shows_only_the_form,
         crashed_loop_hears_its_own_reason,
-        reason_is_cut_to_what_a_log_needs,
         missing_key_is_named,
         crash_is_answered_with_500
     ].
 
 init_per_suite(Config) ->
     {ok, _} = application:ensure_all_started(arizona),
-    {ok, Listen} = gen_tcp:listen(0, []),
-    {ok, Port} = inet:port(Listen),
-    ok = gen_tcp:close(Listen),
+    Port = pick_port(),
     C = arizona_cowboy_crash_controller,
     Checked = #{action => fine, middlewares => [{C, check}]},
     {ok, _} = arizona_cowboy_server:start(crashes, #{
@@ -58,6 +61,7 @@ init_per_suite(Config) ->
                 thrown,
                 thrown_reply,
                 thrown_request,
+                thrown_text,
                 linked,
                 loop,
                 streamed,
@@ -83,6 +87,35 @@ end_per_suite(Config) when is_list(Config) ->
     ok = arizona_cowboy_server:stop(crashes),
     ok = application:stop(arizona).
 
+%% The first part of the path is for `arizona_cowboy_catching_middleware`.
+throwing_routes() ->
+    [
+        {post, <<"/:middleware/", (atom_to_binary(Action))/binary>>,
+            arizona_cowboy_crash_controller, #{
+                action => Action
+            }}
+     || Action <- [
+            thrown_reply, thrown_request, thrown_text, loop, throwing_stream, throwing_loop
+        ]
+    ].
+
+pick_port() ->
+    {ok, Listen} = gen_tcp:listen(0, []),
+    {ok, Port} = inet:port(Listen),
+    ok = gen_tcp:close(Listen),
+    Port.
+
+%% Arizona has `arizona_crash` since 0.6.1. Beside an older one the log says less.
+init_per_testcase(Case, Config) ->
+    IsOlder = code:ensure_loaded(arizona_crash) =/= {module, arizona_crash},
+    case lists:member(Case, [log_says_what_is_wrong, missing_key_is_named]) of
+        true when IsOlder -> {skip, "beside an older arizona"};
+        _ when Case =:= older_arizona_shows_only_the_form, not IsOlder ->
+            {skip, "beside a newer one"};
+        _ ->
+            Config
+    end.
+
 crash_is_logged_without_the_request(Config) ->
     [
         logged_without_secrets(Path, fun() -> post(Config, Path) end)
@@ -100,30 +133,77 @@ crash_is_logged_without_the_request(Config) ->
 upgrade_crash_is_logged_without_the_request(Config) ->
     logged_without_secrets(~"/ws", fun() -> upgrade(Config) end).
 
-%% A middleware of the app's own that runs Arizona's and catches: it gets no request and no
-%% cookie. That is the same where the log shows values, or who develops would not see it.
-middleware_catches_a_throw_without_the_request(Config) when is_list(Config) ->
+%% The same where the log shows values, or who develops would see something else.
+middleware_catches_a_throw_whole(Config) when is_list(Config) ->
     [
         with_own_middleware(Redact, fun(Own) ->
             [
-                ?assertMatch(
-                    {Redact, Path, {ok, <<"HTTP/1.1 500", _/binary>>}},
-                    {Redact, Path, post(Own, Path)}
-                )
-             || Path <- [~"/catches/thrown_reply", ~"/catches/thrown_request"]
-            ]
+                begin
+                    {ok, Answer} = post(Own, <<Kind/binary, Action/binary>>),
+                    ?assertMatch({Kind, <<"HTTP/1.1 302", _/binary>>}, {Kind, Answer}),
+                    ?assertNotEqual({Kind, nomatch}, {Kind, binary:match(Answer, Holds)})
+                end
+             || Kind <- [~"/catches/", ~"/sleeps_and_catches/"],
+                {Action, Holds} <- [
+                    {~"thrown_reply", ~"sid=S3CRETCOOKIE"}, {~"thrown_request", ~"x-method: POST"}
+                ]
+            ],
+            {ok, Text} = post(Own, ~"/catches/thrown_text"),
+            ?assertMatch({Redact, <<"HTTP/1.1 422", _/binary>>}, {Redact, Text}),
+            ?assertNotEqual({Redact, nomatch}, {Redact, binary:match(Text, ~"x-mailbox: kept")})
         end)
      || Redact <- [true, false]
     ].
 
+%% A second reply would crash Cowboy's connection, whose state holds the request.
+throw_after_the_start_is_no_reply(Config) when is_list(Config) ->
+    _ = with_own_middleware(true, fun(Own) ->
+        [
+            begin
+                Text = logged_without_secrets(Path, fun() ->
+                    {ok, <<"HTTP/1.1 200", _/binary>>} = post(Own, Path)
+                end),
+                ?assertNotEqual({Path, nomatch}, {Path, string:find(Text, "nocatch")}),
+                ?assertEqual({Path, nomatch}, {Path, string:find(Text, "cowboy_http,")})
+            end
+         || Path <- [~"/catches/throwing_stream", ~"/catches/throwing_loop"]
+        ]
+    end).
+
+%% On a listener that another framework started, nothing of this adapter's stands outside of the
+%% middlewares, so what is thrown is cleaned before they get it.
+owned_listener_gets_a_throw_without_the_request(Config) when is_list(Config) ->
+    Port = pick_port(),
+    {ok, _} = cowboy:start_clear(owned, [{port, Port}], #{
+        middlewares => [arizona_cowboy_catching_middleware]
+    }),
+    ok = arizona_cowboy_server:mount(owned, #{routes => throwing_routes()}),
+    Owned = [{port, Port}],
+    try
+        %% It answers with the cookie it caught, which is `redacted`.
+        ?assertMatch({ok, <<"HTTP/1.1 500", _/binary>>}, post(Owned, ~"/catches/thrown_reply")),
+        %% What holds nothing private it gets as it was thrown.
+        {ok, Text} = post(Owned, ~"/catches/thrown_text"),
+        ?assertMatch(<<"HTTP/1.1 422", _/binary>>, Text),
+        ?assertNotEqual(nomatch, binary:match(Text, ~"name is taken")),
+        [
+            logged_without_secrets(Path, fun() -> post(Owned, Path) end)
+         || Path <- [~"/looks/thrown_reply", ~"/looks/thrown_request"]
+        ]
+    after
+        ok = arizona_cowboy_server:unmount(owned),
+        ok = cowboy:stop_listener(owned)
+    end.
+
 %% By a middleware that only looks at the answer, one that makes an error of a throw, one that
-%% hands the request on, and the adapter's own chain.
+%% hands the request on, one that has the process hibernate first, and the adapter's own chain.
 uncaught_reply_is_logged_without_the_request(Config) ->
-    Actions = [~"thrown_reply", ~"thrown_request"],
+    %% The loop has secrets in its mailbox and its dictionary, too.
+    Actions = [~"thrown_reply", ~"thrown_request", ~"loop"],
     _ = with_own_middleware(true, fun(Own) ->
         [
             logged_without_secrets(Path, fun() -> post(Own, Path) end)
-         || Kind <- [~"/looks/", ~"/raises/", ~"/hands_on/"],
+         || Kind <- [~"/looks/", ~"/raises/", ~"/hands_on/", ~"/sleeps/"],
             Action <- Actions,
             Path <- [<<Kind/binary, Action/binary>>]
         ]
@@ -133,20 +213,35 @@ uncaught_reply_is_logged_without_the_request(Config) ->
      || Path <- [~"/thrown_reply", ~"/thrown_request"]
     ].
 
+%% They run in their order, and Cowboy's own among them, where the app puts them.
+own_middlewares_run_as_cowboy_runs_them(Config) when is_list(Config) ->
+    Port = pick_port(),
+    Handler = {"/cowboy", arizona_cowboy_catching_middleware, []},
+    Dispatch = cowboy_router:compile([{'_', [Handler]}]),
+    {ok, _} = arizona_cowboy_server:start(own_middleware, #{
+        transport_opts => [{port, Port}],
+        proto_opts => #{
+            middlewares => [arizona_cowboy_middleware, cowboy_router, cowboy_handler],
+            env => #{dispatch => Dispatch}
+        },
+        routes => throwing_routes()
+    }),
+    try
+        Own = [{port, Port}],
+        ?assertMatch({ok, <<"HTTP/1.1 200", _/binary>>}, post(Own, ~"/cowboy")),
+        ?assertMatch({ok, <<"HTTP/1.1 404", _/binary>>}, post(Own, ~"/nowhere")),
+        logged_without_secrets(~"/looks", fun() -> post(Own, ~"/looks/thrown_reply") end)
+    after
+        ok = arizona_cowboy_server:stop(own_middleware)
+    end.
+
 with_own_middleware(Redact, Fun) ->
-    {ok, Listen} = gen_tcp:listen(0, []),
-    {ok, Port} = inet:port(Listen),
-    ok = gen_tcp:close(Listen),
+    Port = pick_port(),
     ok = application:set_env(arizona, log, #{redact => Redact}),
     {ok, _} = arizona_cowboy_server:start(own_middleware, #{
         transport_opts => [{port, Port}],
         proto_opts => #{middlewares => [arizona_cowboy_catching_middleware]},
-        routes => [
-            {post, <<Prefix/binary, (atom_to_binary(Action))/binary>>,
-                arizona_cowboy_crash_controller, #{action => Action}}
-         || Prefix <- [~"/catches/", ~"/looks/", ~"/raises/", ~"/hands_on/"],
-            Action <- [thrown_reply, thrown_request]
-        ]
+        routes => throwing_routes()
     }),
     try
         Fun([{port, Port}])
@@ -155,101 +250,45 @@ with_own_middleware(Redact, Fun) ->
         ok = application:unset_env(arizona, log)
     end.
 
-%% An app's reason may hold one.
--dialyzer({no_improper_lists, reason_loses_only_the_request/1}).
-reason_loses_only_the_request(Config) when is_list(Config) ->
-    Call = {gen_server, call, [auth, {login, secret}]},
-    Req = #{adapter => some_req, raw => secret, method => ~"GET"},
-    Info = {error_info, #{module => erl_erts_errors, cause => {1, binary, type, secret}}},
-    Kept = {error_info, #{module => erl_erts_errors, cause => {1, binary, type, redacted}}},
+%% An app may throw an improper list.
+-dialyzer({no_improper_lists, older_arizona_shows_only_the_form/1}).
+older_arizona_shows_only_the_form(Config) when is_list(Config) ->
+    Raised = fun(Class, Reason) ->
+        try
+            arizona_cowboy_crash:without_request(fun() -> erlang:raise(Class, Reason, []) end)
+        catch
+            Class1:Reason1 -> {Class1, Reason1}
+        end
+    end,
     [
-        ?assertEqual({Class, Expected}, raised(Class, Reason))
-     || {Class, Reason, Expected} <- [
-            {error, {told, {error, [1 | 2]}}, {told, {error, [1 | 2]}}},
-            {error, {badkey, id}, {badkey, id}},
-            {error, {badfun, ~"secret"}, {badfun, redacted}},
-            {error, {badmatch, #{~"password" => ~"secret"}},
-                {badmatch, #{~"password" => redacted}}},
-            {error, {badmatch, {error, enoent}}, {badmatch, {error, enoent}}},
-            {error, {badarg, ~"secret"}, {badarg, redacted}},
-            {error, {badmatch, #{5511987654321 => a}}, {badmatch, #{redacted => redacted}}},
-            {error, {badmatch, #{{phone, 5511987654321} => a}},
-                {badmatch, #{{phone, redacted} => redacted}}},
-            {error, {badkey, 5511987654321}, {badkey, redacted}},
-            {error, {badbool, 'and', #{~"password" => ~"secret"}},
-                {badbool, 'and', #{~"password" => redacted}}},
-            {error, {badmatch, #{~"secret@example.org" => 1, id => ~"secret"}},
-                {badmatch, #{redacted => redacted, id => redacted}}},
-            {error, {case_clause, {login, ~"secret"}}, {case_clause, {login, redacted}}},
-            {error, {{badmatch, ~"secret"}, [{m, f, [1], []}]},
-                {{badmatch, redacted}, [{m, f, 1, []}]}},
-            {error, {told, {[{~"s", secret}], Req}}, {told, {redacted, redacted}}},
-            {error, {told, {ok, ~"password=secret", Req}}, {told, {ok, redacted, redacted}}},
-            {throw, {~"secret", Req}, {redacted, redacted}},
-            {throw, [refused, ~"secret", Req], [refused, redacted, redacted]},
-            {throw, {refused, #{told => ~"secret", req => Req}},
-                {refused, #{told => redacted, req => redacted}}},
-            {throw, {refused, {missing_role, admin}, Req},
-                {refused, {missing_role, admin}, redacted}},
-            {throw, {refused, #{~"Authorization" => ~"secret", ~"host" => h}},
-                {refused, #{~"Authorization" => redacted, ~"host" => h}}},
-            {error, {told, [{~"cookie", ~"secret"}, {~"host", h}]},
-                {told, [{~"cookie", redacted}, {~"host", h}]}},
-            {error, {upstream, 503, #{method => ~"GET", headers => []}},
-                {upstream, 503, #{method => ~"GET", headers => []}}},
-            {error, {badkey, ~"user_id"}, {badkey, ~"user_id"}},
-            {error, {badkey, ~"Content-Type"}, {badkey, ~"Content-Type"}},
-            {error, {badkey, ~"token9f3b"}, {badkey, redacted}},
-            {error, {badkey, id, #{a => secret}}, {badkey, id, redacted}},
-            {error, {badkey, ~"user\n"}, {badkey, redacted}},
-            {error, {badkey, ~"abcdefghijklmnopqrstuv"}, {badkey, redacted}},
-            {error, {badarity, {fun erlang:node/0, [secret]}}, {badarity, {fun erlang:node/0, 1}}},
-            {error, {exception, undef, [{m, f, [secret], []}]},
-                {exception, undef, [{m, f, 1, []}]}},
-            {error, {told, #{adapter => pump, raw => 1, method => fast}},
-                {told, #{adapter => pump, raw => 1, method => fast}}},
-            {error, {told, {error, {timeout, Call}}},
-                {told, {error, {timeout, {gen_server, call, [auth, redacted]}}}}},
-            {exit, {{{told, 1}, [{m, f, [Req], []}]}, Call}, {
-                {{told, 1}, [{m, f, 1, []}]}, {gen_server, call, [auth, redacted]}
-            }},
-            {error, {unsupported_type, {id, ~"secret"}}, {unsupported_type, redacted}},
-            %% What only looks like a call or a stack frame says what went wrong.
-            {error, {told, {error, invalid, ["taken"]}}, {told, {error, invalid, ["taken"]}}},
-            {error, {refused, {error, db_down, "refused"}}, {refused, {error, db_down, "refused"}}},
-            {error, {told, {ok, rows, []}}, {told, {ok, rows, []}}},
-            {error, {told, {error, db, "08006", "refused"}},
-                {told, {error, db, "08006", "refused"}}},
-            {throw, [#{Req => [Req | Req]}], [#{redacted => [redacted | redacted]}]},
-            {exit, {badarg, [{m, f, 2, [Info]}]}, {badarg, [{m, f, 2, [Kept]}]}},
-            {exit, {undef, [{m, f, [Req, 1], [{line, 3}]}]}, {undef, [{m, f, 2, [{line, 3}]}]}},
-            {exit, {m, f, [Req], [Req]}, {m, f, [redacted], [redacted]}},
-            {exit, {timeout, Call}, {timeout, {gen_server, call, [auth, redacted]}}}
+        ?assertEqual({Class, Expected}, Raised(Class, Reason))
+     || Class <- [error, exit],
+        {Reason, Expected} <- [
+            {{badmatch, {error, enoent}}, {badmatch, {error, enoent}}},
+            {{badmatch, #{~"password" => ~"secret"}}, {badmatch, redacted}},
+            {{told, "secret", [secret], 5511987654321}, {told, redacted, redacted, redacted}},
+            {~"secret", redacted},
+            {noproc, noproc}
+        ]
+    ],
+    %% What is thrown may be a reply that somebody catches.
+    Page = binary:copy(~"<p>taken</p>", 1000),
+    [
+        ?assertEqual({throw, Reply}, Raised(throw, Reply))
+     || Reply <- [{respond, 422, Page}, {halt, 404}, [stop, "text"], {error, {taken, "name"}}]
+    ],
+    Deep = lists:foldl(fun(_, Acc) -> [Acc] end, 1, lists:seq(1, 700)),
+    [
+        ?assertEqual({throw, Expected}, Raised(throw, Thrown))
+     || {Thrown, Expected} <- [
+            {{respond, 302, [{~"set-cookie", ~"secret"}]}, {respond, redacted, redacted}},
+            {{respond, 302, [{"Set-Cookie", "secret"}]}, {respond, redacted, redacted}},
+            {{refused, {'Cookie', ~"secret"}}, {refused, {'Cookie', redacted}}},
+            {{go, ~"/in", #{method => ~"GET"}}, {go, redacted, redacted}},
+            {{seen, [a | #{}]}, {seen, redacted}},
+            {{deep, Deep}, {deep, redacted}}
         ]
     ].
-
-%% An action that fails to match on a decoded body has all of it in the reason. Printed whole,
-%% each level would be indented further than the one above it.
--dialyzer({no_improper_lists, reason_is_cut_to_what_a_log_needs/1}).
-reason_is_cut_to_what_a_log_needs(Config) when is_list(Config) ->
-    Deep = lists:foldl(fun(_, Acc) -> #{~"a" => Acc} end, 1, lists:seq(1, 700)),
-    Rows = lists:duplicate(20000, [~"a", null]),
-    Long = binary:copy(~"x", 1000000),
-    [
-        begin
-            {error, {told, Cut}} = raised(error, {told, Term}),
-            ?assert(iolist_size(io_lib:format("~p", [Cut])) < 100000)
-        end
-     || Term <- [Deep, Rows, Long, #{Long => Rows}, {Deep, [Rows | Deep]}]
-    ],
-    %% What fits stays whole.
-    Small = #{~"name" => ~"Ada", ~"tags" => [~"a", [1, 2.5, {ok, nil}]]},
-    ?assertEqual({error, {told, Small}}, raised(error, {told, Small})),
-    %% A reply that is thrown may be caught above.
-    Reply = {respond, 422, Long, lists:seq(1, 5000)},
-    ?assertEqual({throw, Reply}, raised(throw, Reply)),
-    {throw, Thrown} = raised(throw, {respond, Deep}),
-    ?assert(iolist_size(io_lib:format("~p", [Thrown])) < 100000).
 
 log_says_what_is_wrong(Config) ->
     [
@@ -295,13 +334,6 @@ crashed_loop_hears_its_own_reason(Config) ->
     receive
         {last_words, Reason} -> ?assertMatch({crash, error, {told, <<_:3000/binary>>}}, Reason)
     after 5000 -> error(no_last_words)
-    end.
-
-raised(Class, Reason) ->
-    try
-        arizona_cowboy_crash:without_request(fun() -> erlang:raise(Class, Reason, []) end)
-    catch
-        Class1:Reason1 -> {Class1, Reason1}
     end.
 
 %% The crash `Request` causes is logged, with the place it happened at and no secret.
@@ -357,6 +389,6 @@ send(Config, Line, Rest) ->
         ~"authorization: Bearer S3CRETAUTH\r\n",
         Rest
     ]),
-    Answer = gen_tcp:recv(Sock, 0, 5000),
-    ok = gen_tcp:close(Sock),
-    Answer.
+    %% It stays open until the case ends: a server may stop a request whose client is gone before
+    %% it has logged the crash.
+    gen_tcp:recv(Sock, 0, 5000).

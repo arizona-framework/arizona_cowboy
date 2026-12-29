@@ -82,6 +82,13 @@ route matches is answered `404`, one holding a malformed escape too
 `proto_opts` names its own `middlewares` or `env`, and on one another framework
 owns, such a path continues down the chain instead, to the routes behind it.
 
+Middlewares named there may wrap Arizona's, by calling `arizona_cowboy_middleware:execute/2`, and
+catch what an action throws, to answer with it. The adapter runs them in their order and cleans what
+none of them caught before Cowboy logs it. On a listener another framework owns they get it without
+the request and the cookies. If you change such a listener's `env` later, use `cowboy:set_env/3`: the
+adapter keeps the list there, and `ranch:set_protocol_options/2` with an `env` of your own drops it.
+What a middleware puts into the process dictionary is in the log if the request crashes.
+
 A query string may hold at most `max_query_keys` keys (default `100`, the limit
 Cowboy's own parser applies; `infinity` for none). The keys are counted once,
 before anything reads the query: empty pairs are not keys, and on the WebSocket

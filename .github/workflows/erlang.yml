@@ -209,6 +209,29 @@ jobs:
       - name: Conformance
         run: make test-conformance
 
+  test-older-arizona:
+    # The adapter names no arizona it needs, so a user may raise it alone. Drop a version here
+    # when the README asks for a newer one.
+    name: Test (arizona ${{ matrix.arizona }})
+
+    runs-on: ubuntu-26.04
+
+    strategy:
+      fail-fast: false
+      matrix:
+        arizona: ["0.5.1", "0.6.0"]
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24
+        with:
+          version-type: strict
+          version-file: .tool-versions
+
+      - name: Test
+        run: make test-older-arizona ARIZONA_VERSION=${{ matrix.arizona }}
+
   artifacts:
     name: Verify artifacts
 
