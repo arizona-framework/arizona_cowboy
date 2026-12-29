@@ -51,6 +51,12 @@ route's response transforms (`arizona_http_transforms`). It is also the
 -ignore_xref([websocket_info/2]).
 
 %% --------------------------------------------------------------------
+%% Macros
+%% --------------------------------------------------------------------
+
+-define(CRASH_KEY, '$arizona_cowboy_crash').
+
+%% --------------------------------------------------------------------
 %% API Functions
 %% --------------------------------------------------------------------
 
@@ -67,38 +73,26 @@ route only the name, and the listener is read here.
         {ok, Req, Name}
         | {cowboy_loop, Req, map()}
         | {cowboy_websocket, Req, map(), map()}.
-init(Req, {Name, Stash}) ->
-    init(Req, Name, Stash);
-init(Req, Name) ->
-    case arizona_cowboy_server:find_listener(Name) of
-        {ok, Stash} ->
-            init(Req, Name, Stash);
-        error ->
-            {ok, reply({404, [], <<>>}, Req), Name}
-    end.
+init(Req, Opts) ->
+    arizona_cowboy_crash:without_request(fun() -> route(Req, Opts) end).
 
 -doc "Cowboy `cowboy_loop` `info/3`: hands a message to the controller's loop.".
 -spec info(Msg, Req, State) -> {ok, Req, State} | {stop, Req, State} when
     Msg :: term(),
     Req :: cowboy_req:req(),
     State :: map().
-%% Trapping exits is only how a client disconnect reaches `terminate/3`; any
-%% other linked process's exit keeps its untrapped meaning (Cowboy's parent exit
-%% never gets here, `cowboy_loop` takes it). A `normal` one is no event, and any
-%% other ends the loop with that reason, taking the processes linked to it along.
-info({'EXIT', _Pid, normal}, Req, State) ->
-    {ok, Req, State};
-info({'EXIT', _Pid, Reason}, _Req, _State) ->
-    exit(Reason);
-info(Msg, Req, #{loop := {Handler, LoopState}} = State) ->
-    Push = fun(Data) -> cowboy_req:stream_body(Data, nofin, Req) end,
-    case Handler:handle_info(Msg, Push, LoopState) of
-        {ok, LoopState1} ->
-            {ok, Req, State#{loop => {Handler, LoopState1}}};
-        {stop, LoopState1} ->
-            ok = cowboy_req:stream_body(<<>>, fin, Req),
-            {stop, Req, State#{loop => {Handler, LoopState1}, stopped => true}}
-    end.
+info(Msg, Req, State) ->
+    arizona_cowboy_crash:without_request(fun() ->
+        try
+            loop_info(Msg, Req, State)
+        catch
+            Class:Reason:Stacktrace ->
+                %% For the controller's last call, which `cowboy_loop` makes with the
+                %% reason as it may be logged.
+                _Previous = put(?CRASH_KEY, {Class, Reason}),
+                erlang:raise(Class, Reason, Stacktrace)
+        end
+    end).
 
 -doc """
 Cowboy `terminate/3`. A loop that ends without having stopped itself lost its
@@ -108,16 +102,19 @@ client, which the controller hears as `{arizona_disconnect, Reason}`.
     Reason :: term(),
     Req :: cowboy_req:req() | map(),
     State :: term().
-terminate(Reason, _Req, #{loop := {Handler, LoopState}} = State) when
-    not is_map_key(stopped, State)
-->
-    Gone = fun(_Data) -> {error, closed} end,
-    case Handler:handle_info({arizona_disconnect, Reason}, Gone, LoopState) of
-        {ok, _} -> ok;
-        {stop, _} -> ok
-    end;
-terminate(_Reason, _Req, _State) ->
-    ok.
+%% After a crash too, so the mailbox is still there for the controller's last call.
+terminate(Reason, _Req, State) ->
+    try
+        ok = disconnected(own_reason(Reason), State)
+    catch
+        Class:Raised:Stacktrace ->
+            ok = hide_values(),
+            erlang:raise(Class, Raised, Stacktrace)
+    end,
+    case Reason of
+        {crash, _Class, _Reason} -> hide_values();
+        _ -> ok
+    end.
 
 -doc """
 Cowboy `websocket_init/1`: counts as a session of the listener (how a drain
@@ -127,7 +124,7 @@ reaches it) and starts the Arizona socket.
     State :: map().
 websocket_init(#{listener := Listener, ws := WsState} = State) ->
     ok = arizona_cowboy_in_flight:add(Listener, session),
-    to_cowboy(arizona_ws:init(WsState), State).
+    arizona_cowboy_crash:without_request(fun() -> to_cowboy(arizona_ws:init(WsState), State) end).
 
 -doc "Cowboy `websocket_handle/2`: text frames go to the socket.".
 -spec websocket_handle(Frame, State) -> {[cow_ws:frame()], State} when
@@ -151,6 +148,59 @@ websocket_info(Msg, #{socket := Sock} = State) ->
 %% --------------------------------------------------------------------
 %% Internal functions
 %% --------------------------------------------------------------------
+
+%% The process ends with the crash, and proc_lib would print its mailbox and its dictionary.
+hide_values() ->
+    arizona_error:hide_values().
+
+own_reason({crash, Class, _Loggable} = Reason) ->
+    case erase(?CRASH_KEY) of
+        {Class, Own} -> {crash, Class, Own};
+        undefined -> Reason
+    end;
+own_reason(Reason) ->
+    Reason.
+
+disconnected(Reason, #{loop := {Handler, LoopState}} = State) when
+    not is_map_key(stopped, State)
+->
+    Gone = fun(_Data) -> {error, closed} end,
+    arizona_cowboy_crash:without_request(fun() ->
+        case Handler:handle_info({arizona_disconnect, Reason}, Gone, LoopState) of
+            {ok, _} -> ok;
+            {stop, _} -> ok
+        end
+    end);
+disconnected(_Reason, _State) ->
+    ok.
+
+route(Req, {Name, Stash}) ->
+    init(Req, Name, Stash);
+route(Req, Name) ->
+    case arizona_cowboy_server:find_listener(Name) of
+        {ok, Stash} ->
+            init(Req, Name, Stash);
+        error ->
+            {ok, reply({404, [], <<>>}, Req), Name}
+    end.
+
+%% Trapping exits is only how a client disconnect reaches `terminate/3`; any
+%% other linked process's exit keeps its untrapped meaning (Cowboy's parent exit
+%% never gets here, `cowboy_loop` takes it). A `normal` one is no event, and any
+%% other ends the loop with that reason, taking the processes linked to it along.
+loop_info({'EXIT', _Pid, normal}, Req, State) ->
+    {ok, Req, State};
+loop_info({'EXIT', _Pid, Reason}, _Req, _State) ->
+    exit(Reason);
+loop_info(Msg, Req, #{loop := {Handler, LoopState}} = State) ->
+    Push = fun(Data) -> cowboy_req:stream_body(Data, nofin, Req) end,
+    case Handler:handle_info(Msg, Push, LoopState) of
+        {ok, LoopState1} ->
+            {ok, Req, State#{loop => {Handler, LoopState1}}};
+        {stop, LoopState1} ->
+            ok = cowboy_req:stream_body(<<>>, fin, Req),
+            {stop, Req, State#{loop => {Handler, LoopState1}, stopped => true}}
+    end.
 
 %% Served wholly from `Stash`, one read of the listener's routes and limits:
 %% an unmount landing mid-request leaves it what it started with.
