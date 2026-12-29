@@ -7,7 +7,7 @@ SHELL := /bin/bash
 .PHONY: all ci precommit compile compile-test \
 	fmt \
 	check check-dirty check-fast check-erl check-fmt check-lint check-hank check-xref check-dialyzer \
-	test test-eunit test-ct test-erl test-conformance \
+	test test-eunit test-ct test-erl test-conformance test-older-arizona \
 	cover cover-erl \
 	doc doc-erl publish \
 	clean
@@ -94,6 +94,19 @@ test-conformance:
 	cd $(ARIZONA_DIR) && ARIZONA_CONFORMANCE_DRIVER=arizona_conformance_cowboy \
 		rebar3 as test ct --cover --suite=test/arizona_server_conformance_SUITE
 	cp $(ARIZONA_DIR)/_build/test/cover/ct.coverdata _build/test/cover/conformance.coverdata
+
+# This checkout's own suites beside an older arizona, whose version nothing holds a user to: the
+# adapter must start, serve and keep the values out of the log with it as well. In a copy, since
+# rebar3 takes the version from `rebar.config`.
+ARIZONA_VERSION ?= 0.5.1
+OLDER_DIR ?= $(CURDIR)/../.arizona_cowboy-older
+
+test-older-arizona:
+	rm -rf $(OLDER_DIR)
+	mkdir -p $(OLDER_DIR)
+	git ls-files -z | xargs -0 cp --parents -t $(OLDER_DIR)
+	sed -i 's/{arizona, "[^"]*"}/{arizona, "$(ARIZONA_VERSION)"}/' $(OLDER_DIR)/rebar.config
+	cd $(OLDER_DIR) && rebar3 as test ct --cover=false
 
 # Over what `test-erl` and `test-conformance` reached together. The first alone
 # covers little of the adapter.

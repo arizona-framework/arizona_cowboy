@@ -82,7 +82,7 @@ init(Req, Opts) ->
     Req :: cowboy_req:req(),
     State :: map().
 info(Msg, Req, State) ->
-    arizona_cowboy_crash:without_request(fun() ->
+    arizona_cowboy_crash:after_start(fun() ->
         try
             loop_info(Msg, Req, State)
         catch
@@ -108,11 +108,11 @@ terminate(Reason, _Req, State) ->
         ok = disconnected(own_reason(Reason), State)
     catch
         Class:Raised:Stacktrace ->
-            ok = hide_values(),
+            ok = arizona_cowboy_crash:hide_values(),
             erlang:raise(Class, Raised, Stacktrace)
     end,
     case Reason of
-        {crash, _Class, _Reason} -> hide_values();
+        {crash, _Class, _Reason} -> arizona_cowboy_crash:hide_values();
         _ -> ok
     end.
 
@@ -149,13 +149,9 @@ websocket_info(Msg, #{socket := Sock} = State) ->
 %% Internal functions
 %% --------------------------------------------------------------------
 
-%% The process ends with the crash, and proc_lib would print its mailbox and its dictionary.
-hide_values() ->
-    arizona_error:hide_values().
-
-own_reason({crash, Class, _Loggable} = Reason) ->
+own_reason({crash, _Class, _Loggable} = Reason) ->
     case erase(?CRASH_KEY) of
-        {Class, Own} -> {crash, Class, Own};
+        {OwnClass, Own} -> {crash, OwnClass, Own};
         undefined -> Reason
     end;
 own_reason(Reason) ->
@@ -330,7 +326,8 @@ controller_reply(Entry, _Handler, {stream, Status, Headers, Fun}, Req, Listener)
 ->
     {Status1, Headers1} = wrap_head(Entry, Req, Status, Headers),
     Req1 = stream_reply(Status1, Headers1, Req),
-    Fun(fun(Data, IsFin) -> cowboy_req:stream_body(Data, IsFin, Req1) end),
+    Send = fun(Data, IsFin) -> cowboy_req:stream_body(Data, IsFin, Req1) end,
+    _ = arizona_cowboy_crash:after_start(fun() -> Fun(Send) end),
     {ok, Req1, Listener};
 %% No fun of one argument: refused before the status is sent.
 controller_reply(_Entry, _Handler, {stream, Status, _Headers, _NoFun}, _Req, _Listener) ->

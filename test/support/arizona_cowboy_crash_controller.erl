@@ -12,6 +12,9 @@ stack trace or in the reason.
 -export([thrown/2]).
 -export([thrown_reply/2]).
 -export([thrown_request/2]).
+-export([thrown_text/2]).
+-export([throwing_stream/2]).
+-export([throwing_loop/2]).
 -export([linked/2]).
 -export([loop/2]).
 -export([last_words/2]).
@@ -41,8 +44,28 @@ thrown(Req, _Ctx) -> throw({refused, Req}).
 -spec thrown_reply(term(), term()) -> no_return().
 thrown_reply(_Req, _Ctx) -> throw({respond, 302, [{~"set-cookie", ~"sid=S3CRETCOOKIE"}]}).
 
+-spec thrown_text(term(), term()) -> no_return().
+thrown_text(_Req, _Ctx) -> throw({respond, 422, ~"name is taken"}).
+
 -spec thrown_request(term(), term()) -> no_return().
 thrown_request(Req, _Ctx) -> throw({go, ~"/in", Req}).
+
+%% Once the response has begun, nobody can answer with it any more.
+-spec throwing_stream(Req, term()) -> {arizona_controller:reply(), Req} when
+    Req :: arizona_req:request().
+throwing_stream(Req, _Ctx) ->
+    {
+        {stream, 200, [], fun(_Send) ->
+            throw({respond, 302, [{~"set-cookie", ~"S3CRETCOOKIE"}]})
+        end},
+        Req
+    }.
+
+-spec throwing_loop(Req, term()) -> {arizona_controller:reply(), Req} when
+    Req :: arizona_req:request().
+throwing_loop(Req, _Ctx) ->
+    self() ! throw,
+    {{loop, 200, [], thrower}, Req}.
 
 %% The reason of a process that crashed elsewhere: it brings a stack trace of its own.
 -spec linked(term(), term()) -> no_return().
@@ -92,6 +115,13 @@ last_words(Req, _Ctx) ->
 -spec handle_info(term(), term(), term()) -> term().
 handle_info(tell, _Push, teller) ->
     error({told, binary:copy(~"x", 3000)});
+%% `arizona_cowboy_catching_middleware` sent it before the loop began.
+handle_info(for_the_middleware, _Push, State) ->
+    {ok, State};
+handle_info(throw, _Push, thrower) ->
+    throw({respond, 302, [{~"set-cookie", ~"S3CRETCOOKIE"}]});
+handle_info({arizona_disconnect, _Reason}, _Push, thrower) ->
+    {stop, thrower};
 handle_info({arizona_disconnect, Reason}, _Push, teller) ->
     _ = [
         Pid ! {last_words, Reason}
