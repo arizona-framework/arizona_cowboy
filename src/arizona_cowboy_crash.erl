@@ -18,6 +18,9 @@
 
 -export([without_request/1]).
 
+%% `limit_list/3` and `limit_map/4` take the same steps through different containers.
+-elvis([{elvis_style, dont_repeat_yourself, disable}]).
+
 %% --------------------------------------------------------------------
 %% Macros
 %% --------------------------------------------------------------------
