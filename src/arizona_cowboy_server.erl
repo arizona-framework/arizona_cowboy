@@ -72,7 +72,9 @@ for the requests in flight, then unmounts, leaving the owner's listener running.
   cap bounds what one client can make a session buffer).
 """.
 
+-ifdef(ARIZONA).
 -behaviour(arizona_server).
+-endif.
 
 %% --------------------------------------------------------------------
 %% API function exports
