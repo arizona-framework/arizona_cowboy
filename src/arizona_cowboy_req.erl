@@ -23,7 +23,9 @@ raw request, under the `arizona_max_content_length` key (`with_limits/2`), which
 arrived on, never looked up again.
 """.
 
+-ifdef(ARIZONA).
 -behaviour(arizona_req).
+-endif.
 
 -on_load(init_patterns/0).
 
